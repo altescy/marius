@@ -54,21 +54,43 @@ impl Session {
     }
 }
 
-pub(super) fn render(session: Session, row: Row, click: Option<Point<Points>>) -> impl IntoElement {
-    let focused = signal(false);
-    let handle = component_ref::<Editor>();
-    session.bind_editor_keys(focused, handle);
+fn styles() -> EditorStyles {
     let mut styles = EditorStyles::default();
     styles.content = Some(Style::from(StyleRefinement::default().pl(px(0.0))).into());
     let composition = StyleRefinement::default()
         .text_color(theme::ACCENT)
         .underline();
     styles.composition = Some(Style::from(composition).into());
+    styles
+}
+
+pub(super) fn source_editor(handle: ComponentRef<Editor>) -> nsh_base::EditorElement {
+    editor()
+        .test_id("editor")
+        .component_ref(&handle)
+        .styles(styles())
+        .auto_focus(true)
+        .folding(false)
+        .soft_wrap(true)
+        .min_rows(1_u32)
+        .font_size(px(cell::SOURCE_SIZE))
+        .line_height(px(cell::SOURCE_HEIGHT))
+        .w_full()
+}
+
+pub(super) fn render(session: Session, row: Row, click: Option<Point<Points>>) -> impl IntoElement {
+    let focused = signal(false);
+    let handle = component_ref::<Editor>();
+    let menu = super::completion::Menu::new(handle);
+    session.bind_editor_keys(focused, handle);
     let revision = computed(move || row.cell.with(|c| c.source_revision()));
     let code = row.cell.with_untracked(|c| c.kind == Kind::Code);
     let saved = row.selections.get_untracked();
     let restored = stored(false);
+    let frame = element_ref();
+    super::diagnostics::watch_caret(session, row, handle, frame);
     view()
+        .element_ref(&frame)
         .p(px(cell::SOURCE_PADDING))
         .on_layout(move |_: &Bounds<Points>| {
             if restored.get() {
@@ -100,30 +122,24 @@ pub(super) fn render(session: Session, row: Row, click: Option<Point<Points>>) -
             }
         })
         .child(
-            editor()
-                .test_id("editor")
-                .component_ref(&handle)
+            source_editor(handle)
                 .language(move || {
                     SharedString::from(cell::language(session, row.cell.with(|c| c.kind)))
                 })
-                .auto_focus(true)
                 .diagnostics(move || row.diagnostics.get())
                 .completion(move || code && session.assist.enabled())
                 .completion_trigger_characters(vec![".".into()])
                 .on_completion_request(
                     move |request: &nsh_base::editor::EditorCompletionRequest| {
-                        session.complete(row, handle, request)
+                        session.complete(row, menu, request)
                     },
                 )
-                .styles(styles)
-                .folding(false)
                 .line_numbers(move || session.line_numbers.get())
                 .on_focus(move || focused.set(true))
-                .on_blur(move || focused.set(false))
-                .soft_wrap(true)
-                .min_rows(1_u32)
-                .font_size(px(cell::SOURCE_SIZE))
-                .line_height(px(cell::SOURCE_HEIGHT))
+                .on_blur(move || {
+                    menu.blur();
+                    focused.set(false)
+                })
                 .value(move || {
                     revision.get();
                     row.cell
@@ -137,7 +153,8 @@ pub(super) fn render(session: Session, row: Row, click: Option<Point<Points>>) -
                 })
                 .on_selection_change(move |selections: &Vec<EditorSelection>| {
                     row.selections.set(selections.clone());
-                })
-                .w_full(),
+                    menu.refresh();
+                }),
         )
+        .child(menu.render())
 }

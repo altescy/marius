@@ -3,6 +3,7 @@ mod table;
 pub use table::{Table, TablePreview};
 mod output;
 
+pub use history::CellHistory;
 use history::History;
 pub use output::{Display, Output, multiline};
 use serde_json::{Map, Value};
@@ -84,6 +85,17 @@ impl Cell {
         }
     }
 
+    /// Copy the saved cell contents, giving both the session and file a new identity.
+    pub fn duplicate(&self, id: CellId) -> Self {
+        let mut copy = self.snapshot();
+        copy.id = id;
+        Arc::make_mut(&mut copy.fields).insert(
+            "id".into(),
+            uuid::Uuid::new_v4().simple().to_string().into(),
+        );
+        copy
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -132,6 +144,28 @@ impl Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicates_keep_data_but_start_with_independent_ids_and_history() {
+        let mut original = Cell::new(CellId(1), String::new(), Kind::Markdown);
+        original.edit("![image](attachment:img)");
+        let fields = Arc::make_mut(&mut original.fields);
+        fields.insert(
+            "attachments".into(),
+            serde_json::json!({"img":{"image/png":"data"}}),
+        );
+        fields.insert("metadata".into(), serde_json::json!({"custom": [123]}));
+        let mut copy = original.duplicate(CellId(2));
+        assert_eq!(copy.id, CellId(2));
+        assert_ne!(copy.fields["id"], original.fields["id"]);
+        assert_eq!(copy.fields["attachments"], original.fields["attachments"]);
+        assert_eq!(copy.fields["metadata"], original.fields["metadata"]);
+        assert!(!copy.undo());
+        copy.edit("other");
+        assert_eq!(original.source(), "![image](attachment:img)");
+        assert!(original.undo());
+        assert_eq!(copy.source(), "other");
+    }
 
     #[test]
     fn adjacent_stream_chunks_share_a_block_until_the_channel_changes() {

@@ -123,13 +123,41 @@ impl Document {
     }
 
     pub fn save(self, path: PathBuf) -> Result<Origin> {
-        let target = SaveTarget::prepare(path, self.origin.as_ref())?;
-        target.write(self.encode()?)
+        self.prepare_save(path, false)?.write()
     }
 
     /// Use when the user has not explicitly selected this path for replacement.
     pub fn save_new(self, path: PathBuf) -> Result<Origin> {
-        SaveTarget::new_file(&path)?.write(self.encode()?)
+        self.prepare_save(path, true)?.write()
+    }
+
+    /// Resolve the destination once so the caller can check whether another
+    /// document owns it before committing this snapshot.
+    pub fn prepare_save(self, path: PathBuf, create_only: bool) -> Result<PendingSave> {
+        let target = if create_only {
+            SaveTarget::new_file(&path)?
+        } else {
+            SaveTarget::prepare(path, self.origin.as_ref())?
+        };
+        Ok(PendingSave {
+            document: self,
+            target,
+        })
+    }
+}
+
+pub struct PendingSave {
+    document: Document,
+    target: SaveTarget,
+}
+
+impl PendingSave {
+    pub fn path(&self) -> &Path {
+        &self.target.path
+    }
+
+    pub fn write(self) -> Result<Origin> {
+        self.target.write(self.document.encode()?)
     }
 }
 
@@ -345,9 +373,10 @@ mod tests {
         Document::blank().save(original.clone())?;
         let doc = Document::open(&original)?;
         fs::write(&copy, "version 1")?;
-        let target = SaveTarget::prepare(copy.clone(), doc.origin.as_ref())?;
+        let pending = doc.prepare_save(copy.clone(), false)?;
+        assert_eq!(pending.path(), copy.canonicalize()?);
         fs::write(&copy, "version 2")?;
-        assert!(target.write(doc.encode()?).is_err());
+        assert!(pending.write().is_err());
         assert_eq!(fs::read_to_string(&copy)?, "version 2");
         let saved = Document::open(&original)?.save(copy.clone())?;
         assert_eq!(saved.path, copy.canonicalize()?);

@@ -62,5 +62,5 @@ jobs:
           uv venv --no-project --python 3.12 "$venv"
           export MARIUS_TEST_PYTHON="$venv/bin/python"
           uv pip install --python "$MARIUS_TEST_PYTHON" -r packaging/editor-tools.txt \
-            ipykernel matplotlib nbformat pandas plotly ipywidgets jupyter-server
+            ipykernel matplotlib nbformat pandas plotly ipywidgets tqdm jupyter-server
           cargo test --locked -- --ignored --test-threads=1 --skip analysis_timings --skip configured_checkers

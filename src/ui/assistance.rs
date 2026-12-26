@@ -8,9 +8,8 @@ use marius::{
     python::{self, Server, ToolPreference, Tools},
 };
 use nsh_base::{
-    Editor, EditorApi, EditorDiagnostic, EditorDiagnosticSeverity, EditorPosition, EditorRange,
-    alert_dialog,
-    editor::{EditorCompletionItem, EditorCompletionRequest, EditorCompletionTrigger},
+    EditorDiagnostic, EditorDiagnosticSeverity, EditorPosition, EditorRange, alert_dialog,
+    editor::{EditorCompletionRequest, EditorCompletionTrigger},
 };
 use nsh_core::{
     element::desktop::{self, MenuItem},
@@ -406,6 +405,10 @@ impl Session {
 
     pub fn source_changed(self, row: Row) {
         self.file.changed();
+        self.invalidate_diagnostics(row);
+    }
+
+    pub fn invalidate_diagnostics(self, row: Row) {
         if row
             .cell
             .with_untracked(|c| c.kind != Kind::Code || c.source().is_empty())
@@ -538,7 +541,7 @@ impl Session {
     pub fn complete(
         self,
         row: Row,
-        handle: ComponentRef<Editor>,
+        menu: super::completion::Menu,
         request: &EditorCompletionRequest,
     ) {
         let Some(tools) = self.assist.tools.get_untracked() else {
@@ -549,7 +552,7 @@ impl Session {
         let id = request.id;
         let pos = request.position;
         let member = request.trigger == EditorCompletionTrigger::Character;
-        let filtered = member && !request.query.is_empty();
+        menu.begin(request);
         let latest = self.assist.latest;
         let ticket = latest.with(|n| {
             *n += 1;
@@ -557,23 +560,16 @@ impl Session {
         });
         spawn(async move {
             let mut connection = server.clone().lock_owned().await;
-            let stale =
-                || ticket != latest.get() || !Arc::ptr_eq(&self.assist.server.get(), &server);
+            let stale = || {
+                !menu.active(id)
+                    || ticket != latest.get()
+                    || !Arc::ptr_eq(&self.assist.server.get(), &server)
+            };
             if stale() {
                 return;
             }
-            // The editor can coalesce a dot and several more keystrokes while
-            // waiting for the server. Ask NSH for the updated query before
-            // requesting every attribute and its documentation.
-            if member {
-                let Some(api) = handle.api::<EditorApi>() else {
-                    return;
-                };
-                if api.selections().last().is_some_and(|s| s.head != pos) {
-                    drop(connection);
-                    api.present_completions(id, vec![], Some(true));
-                    return;
-                }
+            if member && menu.retry_if_edited(id, pos) {
+                return;
             }
             let context = self.context();
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -594,10 +590,10 @@ impl Session {
                 biased;
                 result = &mut answer => result,
                 Ok(label) = rx => {
-                    if !stale() && let Some(api) = handle.api::<EditorApi>() {
-                        let mut item = EditorCompletionItem::new(label);
-                        item.detail = Some("Used above".into());
-                        api.present_completions(id, vec![item], Some(false));
+                    if !stale() {
+                        menu.present(id, vec![python::Completion {
+                            label, detail: Some("Used above".into()), documentation: None, sort_text: None
+                        }]);
                     }
                     answer.await
                 }
@@ -619,22 +615,7 @@ impl Session {
                     .err()
                     .map(|e| format!("{name} completions  {e}")),
             );
-            let items = answer
-                .unwrap_or_default()
-                .into_iter()
-                .map(|item| {
-                    let mut entry = EditorCompletionItem::new(item.label);
-                    entry.detail = item.detail.map(Into::into);
-                    entry.documentation = item.documentation.map(Into::into);
-                    entry.sort_text = item.sort_text.map(Into::into);
-                    entry
-                })
-                .collect();
-            if let Some(api) = handle.api::<EditorApi>() {
-                // A prefix-filtered result needs a new query on backspace.
-                // NSH can refine a full member list locally.
-                api.present_completions(id, items, Some(filtered));
-            }
+            menu.present(id, answer.unwrap_or_default());
         });
     }
 }

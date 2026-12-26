@@ -28,7 +28,7 @@ an isolated test environment under the build directory on macOS or Linux.
 
 ```sh
 uv venv --no-project --python 3.12 target/integration
-uv pip install --python target/integration/bin/python ipykernel matplotlib nbformat pandas plotly ty ruff ipywidgets jupyter-server
+uv pip install --python target/integration/bin/python ipykernel matplotlib nbformat pandas plotly ty ruff ipywidgets tqdm jupyter-server
 MARIUS_TEST_PYTHON="$PWD/target/integration/bin/python" cargo test --locked -- --ignored --test-threads=1
 ```
 

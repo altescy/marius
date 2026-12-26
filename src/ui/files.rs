@@ -1,9 +1,12 @@
+mod windows;
+
+pub(super) use windows::Windows;
+
 use std::{path::PathBuf, sync::Arc};
 
 use marius::ipynb::{Document, Origin};
 use nsh_base::alert_dialog;
 use nsh_core::{
-    desktop::MenuRole,
     element::{
         desktop::{self, MenuItem},
         os,
@@ -18,16 +21,22 @@ use super::session::Session;
 
 #[derive(Clone, Copy)]
 pub(super) struct Workspace {
+    windows: Windows,
     pub generation: Signal<u64>,
     next: Stored<Option<Document>>,
 }
 
 impl Workspace {
-    pub fn new(document: Document) -> Self {
+    pub fn new(windows: Windows, document: Document) -> Self {
         Self {
+            windows,
             generation: signal(0),
             next: stored(Some(document)),
         }
+    }
+
+    pub fn cell_clipboard(self) -> Signal<Option<marius::notebook::Cell>> {
+        self.windows.cell_clipboard
     }
 
     pub fn take(self) -> Document {
@@ -164,173 +173,100 @@ fn filter() -> FileFilter {
     FileFilter::new("Jupyter notebook", ["ipynb"])
 }
 
-pub(super) enum Open {
-    Blank,
-    Choose,
-    Path(PathBuf),
-    Quit,
-}
-
 struct FileAction {
+    id: &'static str,
+    command: &'static str,
     label: &'static str,
     shortcut: &'static str,
     run: fn(Session),
 }
 
-const FILE_ACTIONS: &[FileAction] = &[
+impl FileAction {
+    fn item(&self, run: impl Fn() + 'static) -> MenuItem {
+        MenuItem::new(self.label)
+            .shortcut(self.shortcut)
+            .on_select(run)
+    }
+}
+
+const NEW: FileAction = FileAction {
+    id: "new",
+    command: "New notebook",
+    label: "New Notebook",
+    shortcut: "mod+n",
+    run: |s| s.file.workspace.windows.new_notebook(),
+};
+const OPEN: FileAction = FileAction {
+    id: "open",
+    command: "Open notebook",
+    label: "Open…",
+    shortcut: "mod+o",
+    run: Session::choose_notebook,
+};
+const SAVE: &[FileAction] = &[
     FileAction {
-        label: "New Notebook",
-        shortcut: "mod+n",
-        run: |s| s.open(Open::Blank),
-    },
-    FileAction {
-        label: "Open…",
-        shortcut: "mod+o",
-        run: |s| s.open(Open::Choose),
-    },
-    FileAction {
+        id: "save",
+        command: "Save notebook",
         label: "Save",
         shortcut: "mod+s",
         run: |s| s.save(false),
     },
     FileAction {
+        id: "save-as",
+        command: "Save notebook as…",
         label: "Save As…",
         shortcut: "mod+shift+s",
         run: |s| s.save(true),
     },
 ];
 
+pub(super) fn file_commands() -> impl Iterator<Item = (nsh_base::CommandItem, fn(Session))> {
+    file_actions().map(|action| {
+        (
+            nsh_base::CommandItem::new(action.id, action.command)
+                .group("Notebook")
+                .shortcut(action.shortcut),
+            action.run,
+        )
+    })
+}
+
+fn file_actions() -> impl Iterator<Item = &'static FileAction> {
+    [&NEW, &OPEN].into_iter().chain(SAVE)
+}
+
 impl Session {
     pub fn file_menu(self) -> Vec<MenuItem> {
-        FILE_ACTIONS
-            .iter()
-            .map(move |action| {
-                MenuItem::new(action.label)
-                    .shortcut(action.shortcut)
-                    .on_select(move || (action.run)(self))
-            })
+        file_actions()
+            .map(move |action| action.item(move || (action.run)(self)))
             .collect()
     }
 
+    pub fn choose_notebook(self) {
+        self.file.workspace.windows.choose();
+    }
+
     pub fn bind_files(self) {
-        // Menu handlers belong to the current document's reactive scope.
-        // NSH supplies the standard application and Edit menus.
-        desktop::set_application_menu(vec![
-            MenuItem::submenu("File", self.file_menu()),
-            MenuItem::submenu(
-                "Window",
-                [
-                    MenuItem::role(MenuRole::Minimize),
-                    MenuItem::role(MenuRole::Zoom),
-                    MenuItem::role(MenuRole::ToggleFullScreen),
-                    MenuItem::separator(),
-                    MenuItem::role(MenuRole::Close),
-                ],
-            ),
-        ]);
-        // NSH's Linux host does not expose the application menu bar.
+        let windows = self.file.workspace.windows;
+        let window = desktop::current_window();
+        windows.register(window.clone(), self);
+        let close = {
+            let window = window.clone();
+            move || windows.close(window.clone(), self)
+        };
+        let shortcut = close.clone();
+        window.on_close_press(move |_| close());
+        on_key("mod+w", move |_| shortcut());
+        effect(move || {
+            let mut attributes = nsh_core::desktop::WindowAttributes::default();
+            attributes.title = Some(format!("{} · Marius", self.file.title()));
+            window.set(attributes);
+        });
         if os() == Os::Linux {
-            for action in FILE_ACTIONS {
+            for action in file_actions() {
                 on_key(action.shortcut, move |_| (action.run)(self));
             }
         }
-        desktop::on_quit_request(move || self.open(Open::Quit));
-        desktop::current_window().on_close_press(move |_| self.open(Open::Quit));
-        if self.file.workspace.generation.get_untracked() == 0
-            && let Some(path) = std::env::args_os().nth(1).map(PathBuf::from)
-            && path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("ipynb"))
-        {
-            self.open(Open::Path(path));
-        }
-        spawn(async move {
-            loop {
-                let Some(path) = next_open_files().await.into_iter().next() else {
-                    break;
-                };
-                self.open(Open::Path(path));
-            }
-        });
-    }
-
-    pub fn open(self, action: Open) {
-        let quit = matches!(action, Open::Quit);
-        if self.file.busy.get_untracked() {
-            if quit {
-                desktop::cancel_quit_request();
-            }
-            return;
-        }
-        self.file.busy.set(true);
-        self.owner.run(|| {
-            spawn(async move {
-                let result = self.try_open(action).await;
-                if !matches!(result, Ok(true)) {
-                    self.file.busy.set(false);
-                    if quit {
-                        desktop::cancel_quit_request();
-                    }
-                    if let Err(error) = result {
-                        message(format!("Could not open notebook. {error:#}"));
-                    }
-                }
-            })
-        });
-    }
-
-    async fn try_open(self, action: Open) -> anyhow::Result<bool> {
-        let document = match action {
-            Open::Blank => Some(Document::blank()),
-            Open::Quit => None,
-            other => {
-                let path = match other {
-                    Open::Path(path) => path,
-                    _ => {
-                        let Some(path) = file_dialog()
-                            .filter(filter())
-                            .open_file()
-                            .await
-                            .map_err(anyhow::Error::msg)?
-                        else {
-                            return Ok(false);
-                        };
-                        path
-                    }
-                };
-                Some(blocking(move || Document::open(&path)).await??)
-            }
-        };
-        if self.file.dirty() || self.runtime.pending.get_untracked() > 0 {
-            let choice = alert_dialog()
-                .title("Leave this notebook?")
-                .description("Unsaved changes will be lost and any running code will stop.")
-                .cancel("cancel", "Cancel")
-                .destructive("discard", "Discard and close")
-                .show()
-                .await
-                .map_err(anyhow::Error::msg)?;
-            if choice.action.as_deref() != Some("discard") {
-                return Ok(false);
-            }
-        }
-        // Remote shutdown can take seconds. Do not discard edits or a new
-        // execution that started after the user confirmed leaving.
-        let revision = self.file.revision.get_untracked();
-        self.close_connection().await;
-        if self.file.revision.get_untracked() != revision
-            || self.runtime.connected()
-            || self.runtime.choosing()
-        {
-            message("This notebook changed during shutdown. Review it before closing.");
-            return Ok(false);
-        }
-        if let Some(doc) = document {
-            self.file.workspace.replace(doc);
-        } else {
-            desktop::quit();
-        }
-        Ok(true)
     }
 
     pub fn save(self, save_as: bool) {
@@ -386,14 +322,13 @@ impl Session {
         };
         let revision = self.file.revision.get_untracked();
         let document = self.snapshot();
-        let origin = blocking(move || {
-            if create_only {
-                document.save_new(path)
-            } else {
-                document.save(path)
-            }
-        })
-        .await??;
+        let pending = blocking(move || document.prepare_save(path, create_only)).await??;
+        let destination = pending.path().to_owned();
+        let windows = self.file.workspace.windows;
+        windows.reserve_save(&destination, self)?;
+        let result = blocking(move || pending.write()).await;
+        windows.release(&destination);
+        let origin = result??;
         let directory = self.file.directory();
         let path_changed = self.file.path.get_untracked().as_ref() != Some(&origin.path);
         self.file.path.set(Some(origin.path.clone()));

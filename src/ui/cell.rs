@@ -2,16 +2,19 @@ use marius::{
     kernel::Outcome,
     notebook::{CellId, Kind},
 };
-use nsh_base::{EditorDiagnosticSeverity, MarkdownOptions, text_view};
+use nsh_base::{MarkdownOptions, text_view};
 use nsh_core::prelude::*;
 
 use super::{
-    files::Open,
+    diagnostics,
     icons::Icon,
     session::{Row, Session},
     theme, toolbar,
 };
 
+pub(super) const MAX_WIDTH: f32 = 1200.0;
+pub(super) const GUTTER: f32 = 76.0;
+pub(super) const RIGHT_MARGIN: f32 = 30.0;
 pub(super) const SOURCE_PADDING: f32 = 13.0;
 pub(super) const SOURCE_SIZE: f32 = 14.0;
 pub(super) const SOURCE_HEIGHT: f32 = 21.0;
@@ -32,12 +35,19 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
             .with(|rows| rows.get_index(at.index()).map(|(_, row)| *row))
     });
     let selected = computed(move || session.selected.get() == at.index());
+    let previous = computed(move || {
+        at.index().checked_sub(1).and_then(|i| {
+            session
+                .rows
+                .with(|rows| rows.get_index(i).map(|(id, _)| *id))
+        })
+    });
     let body = view()
         .w_full()
         .flex_row()
         .child(
             view()
-                .w(px(62.0))
+                .w(px(GUTTER))
                 .items_end()
                 .pr(px(13.0))
                 .pt(px(16.0))
@@ -100,25 +110,40 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
                                 move || super::editor::render(session, row, click.replace(None)),
                             )
                             .otherwise(move || preview(session, row, at, click)),
-                        )
-                        .child(issues(row)),
+                        ),
                 )
                 .into_element()
         }));
     view().w_full().items_center().child(
         view()
             .w_full()
-            .max_w(px(1200.0))
-            .pl(px(14.0))
-            .pr(px(30.0))
-            .child(when(move || at.index() == 0, move || gap(session, None)))
+            .max_w(px(MAX_WIDTH))
+            .pr(px(RIGHT_MARGIN))
+            // Keep the toolbar in the same list item as its source, even after recycling.
+            .child(
+                view()
+                    .child(dynamic(move || gap(session, previous.get())))
+                    .child(when(
+                        move || selected.get(),
+                        move || {
+                            view()
+                                .absolute()
+                                .right(px(0.0))
+                                .top(px(3.0))
+                                .pl(px(8.0))
+                                .bg(theme::SURFACE)
+                                .child(toolbar::cell_controls(session))
+                        },
+                    )),
+            )
             .child(body)
             .child(dynamic(move || {
                 current.get().map(|row| super::output::render(session, row))
             }))
-            .child(dynamic(move || {
-                current.get().map(|row| gap(session, Some(row.id)))
-            }))
+            .child(when(
+                move || at.index() + 1 == session.len(),
+                move || dynamic(move || current.get().map(|row| gap(session, Some(row.id)))),
+            ))
             .child(when(
                 move || at.index() == 0 && session.is_blank() && !session.editing.get(),
                 move || open_notebook(session),
@@ -129,35 +154,61 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
 // The hit area is present even when the indicator is hidden. Hover never resizes a row.
 fn gap(session: Session, after: Option<CellId>) -> impl IntoElement {
     let rule = || view().flex_1().h(px(1.0)).bg(theme::ACCENT.opacity(0.4));
+    let id = after.map_or(0, |id| id.0);
+    let (add, choose) = if after.is_some() {
+        ("Insert code cell below", "Insert cell below…")
+    } else {
+        ("Insert code cell at start", "Insert cell at start…")
+    };
     view()
-        .test_id(&format!("insert-after-{}", after.map_or(0, |id| id.0)))
-        .role(AccessibilityRole::Button)
-        .label(if after.is_some() {
-            "Insert cell below"
-        } else {
-            "Insert cell at start"
-        })
-        .cursor_pointer()
-        .ml(px(62.0))
-        .h(px(22.0))
+        .test_id(&format!("gap-after-{id}"))
+        .ml(px(GUTTER))
+        .h(px(34.0))
         .flex_row()
         .items_center()
-        .gap(px(6.0))
-        .opacity(0.0)
-        .hover(|style| style.opacity(1.0))
-        .on_press(move || {
-            let items = toolbar::kind_items(None, move |kind| session.insert_after(after, kind));
-            drop(nsh_core::element::desktop::popup_menu(items));
+        .gap(px(8.0))
+        .opacity(move || {
+            if after == Some(session.current().id) {
+                1.0
+            } else {
+                0.0_f32
+            }
         })
+        .hover(|style| style.opacity(1.0))
         .child(rule())
-        .child(Icon::Insert.draw(18.0, theme::ACCENT))
+        .child(
+            view()
+                .test_id(&format!("split-after-{id}"))
+                .flex_row()
+                .items_center()
+                .rounded(px(8.0))
+                .bg(theme::SELECTION)
+                .child(
+                    toolbar::control(&format!("add-code-after-{id}"), add, move || {
+                        session.insert_after(after, Kind::Code)
+                    })
+                    .h(px(26.0))
+                    .child(Icon::Plus.draw(17.0, theme::ACCENT)),
+                )
+                .child(view().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT.opacity(0.3)))
+                .child(
+                    toolbar::control(&format!("insert-after-{id}"), choose, move || {
+                        let items = toolbar::kind_items(None, move |kind| {
+                            session.insert_after(after, kind)
+                        });
+                        drop(nsh_core::element::desktop::popup_menu(items));
+                    })
+                    .size(px(26.0))
+                    .child(Icon::Chevron.draw(15.0, theme::ACCENT)),
+                ),
+        )
         .child(rule())
 }
 
 fn open_notebook(session: Session) -> impl IntoElement {
     view().items_center().mt(px(12.0)).child(
         toolbar::control("open-notebook", "Open notebook", move || {
-            session.open(Open::Choose)
+            session.choose_notebook()
         })
         .w(auto())
         .px(px(10.0))
@@ -204,9 +255,17 @@ fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement 
         .flex_row()
         .gap(px(4.0))
         .items_center()
-        .child(dynamic(move || {
-            activity.get().map(|state| indicator(row.id, state))
-        }))
+        .child(
+            view()
+                .size(px(15.0))
+                .flex_shrink_0()
+                .child(dynamic(move || {
+                    activity.get().map(|state| indicator(row.id, state))
+                }))
+                .child(diagnostics::indicator(row, move || {
+                    activity.get().is_some()
+                })),
+        )
         .child(
             text(move || {
                 row.cell.with(|cell| match cell.kind {
@@ -303,96 +362,4 @@ fn preview(
                 super::lines::render(value, theme::TEXT, SOURCE_SIZE, SOURCE_HEIGHT)
             }
         }))
-}
-
-fn issues(row: Row) -> impl IntoElement {
-    let expanded = signal(false);
-    dynamic(move || {
-        let items = row.diagnostics.get();
-        let first = items.first()?;
-        let mut counts = super::assistance::Counts::default();
-        counts.add(&items);
-        let color = if counts.errors > 0 {
-            theme::ERROR
-        } else {
-            theme::TEXT_SECONDARY
-        };
-        let open = expanded.get();
-        let summary = format!(
-            "Ln {}   {}   {}",
-            first.range.start.line + 1,
-            first.source.as_deref().unwrap_or_default(),
-            first.message
-        );
-        Some(
-            view()
-                .border_t_1()
-                .border_color(theme::BORDER)
-                .px(px(SOURCE_PADDING))
-                .py(px(7.0))
-                .gap(px(6.0))
-                .role(AccessibilityRole::Button)
-                .label(if open {
-                    "Collapse diagnostics"
-                } else {
-                    "Show diagnostics"
-                })
-                .cursor_pointer()
-                .on_press(move || expanded.update(|v| *v = !*v))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(7.0))
-                        .child(Icon::Error.draw(14.0, color))
-                        .child(
-                            text(counts.label())
-                                .test_id(&format!("issues-{}", row.id.0))
-                                .text_color(color)
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                        .child(
-                            text(if open { String::new() } else { summary })
-                                .flex_1()
-                                .truncate()
-                                .text_color(theme::TEXT_SECONDARY)
-                                .text_size(px(12.0)),
-                        )
-                        .child(
-                            text(if open { "Hide" } else { "Details" })
-                                .text_color(theme::ACCENT)
-                                .text_size(px(12.0)),
-                        ),
-                )
-                .children(
-                    items
-                        .into_iter()
-                        .take(if open { usize::MAX } else { 0 })
-                        .map(|item| {
-                            let (name, color) = if item.severity == EditorDiagnosticSeverity::Error
-                            {
-                                ("Error", theme::ERROR)
-                            } else {
-                                ("Warning", theme::TEXT_SECONDARY)
-                            };
-                            let pos = item.range.start;
-                            let label = format!(
-                                "{name}   Ln {}, Col {}   {}",
-                                pos.line + 1,
-                                pos.column + 1,
-                                item.source.as_deref().unwrap_or_default()
-                            );
-                            view()
-                                .gap(px(2.0))
-                                .child(text(label).text_size(px(12.0)).text_color(color))
-                                .child(
-                                    text(item.message)
-                                        .text_size(px(13.0))
-                                        .text_color(theme::TEXT),
-                                )
-                        }),
-                ),
-        )
-    })
 }

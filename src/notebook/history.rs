@@ -123,9 +123,89 @@ impl History {
     }
 }
 
+/// An inverse cell operation and the selection on either side of it.
+/// The caller supplies the operation so it can retain view state with removed cells.
+struct Step<T> {
+    inverse: T,
+    before: usize,
+    after: usize,
+}
+
+/// Notebook-wide history is separate from each cell's source edits.
+pub struct CellHistory<T> {
+    undo: VecDeque<Step<T>>,
+    redo: Vec<Step<T>>,
+}
+
+impl<T> Default for CellHistory<T> {
+    fn default() -> Self {
+        Self {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        }
+    }
+}
+
+impl<T> CellHistory<T> {
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn record(&mut self, inverse: T, before: usize, after: usize) {
+        self.redo.clear();
+        self.undo.push_back(Step {
+            inverse,
+            before,
+            after,
+        });
+        if self.undo.len() > MAX_EDITS {
+            self.undo.pop_front();
+        }
+    }
+
+    // Capture the other direction at replay time. An inserted cell may have
+    // acquired new text or outputs since the original operation.
+    pub fn undo(&mut self, apply: impl FnOnce(T) -> T) -> Option<usize> {
+        let mut step = self.undo.pop_back()?;
+        step.inverse = apply(step.inverse);
+        let index = step.before;
+        self.redo.push(step);
+        Some(index)
+    }
+
+    pub fn redo(&mut self, apply: impl FnOnce(T) -> T) -> Option<usize> {
+        let mut step = self.redo.pop()?;
+        step.inverse = apply(step.inverse);
+        let index = step.after;
+        self.undo.push_back(step);
+        Some(index)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_history_bounds_retained_steps_and_discards_only_the_redo_branch() {
+        let mut history = CellHistory::default();
+        for i in 0..=MAX_EDITS {
+            history.record(i, i, i + 1);
+        }
+        assert_eq!(history.undo(|v| v + 1), Some(MAX_EDITS));
+        assert_eq!(history.redo(|v| v - 1), Some(MAX_EDITS + 1));
+        for i in (1..=MAX_EDITS).rev() {
+            assert_eq!(history.undo(|v| v), Some(i));
+        }
+        assert!(!history.can_undo());
+        assert!(history.can_redo());
+        history.record(123, 1, 2);
+        assert!(!history.can_redo());
+        assert_eq!(history.undo(|v| v), Some(1));
+    }
 
     #[test]
     fn round_trip_edit_boundaries() {

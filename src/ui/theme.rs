@@ -8,13 +8,13 @@ pub(super) const TEXT_SECONDARY: AdaptiveColor = AdaptiveColor::rgb(0x596777, 0x
 pub(super) const BORDER: AdaptiveColor = AdaptiveColor::rgb(0xe2e6ea, 0x353942);
 pub(super) const ACCENT: AdaptiveColor = AdaptiveColor::rgb(0x00796d, 0x60d6c1);
 pub(super) const ERROR: AdaptiveColor = AdaptiveColor::rgb(0xb73842, 0xff9299);
+pub(super) const WARNING: AdaptiveColor = AdaptiveColor::rgb(0xa56406, 0xf3bd60);
+pub(super) const INFO: AdaptiveColor = AdaptiveColor::rgb(0x2869b3, 0x80bbff);
 pub(super) const CONTROL_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xe9edf1, 0x30343d);
 pub(super) const CONTROL_PRESSED: AdaptiveColor = AdaptiveColor::rgb(0xd3e6e4, 0x354f50);
 pub(super) const POPOVER: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x22252c);
 pub(super) const SELECTION: AdaptiveColor = AdaptiveColor::rgb(0xdff3ef, 0x264841);
-pub(super) const PRIMARY_PRESSED: AdaptiveColor = AdaptiveColor::rgb(0x005249, 0x52bda9);
 pub(super) const PRIMARY: AdaptiveColor = ACCENT;
-pub(super) const PRIMARY_HOVER: AdaptiveColor = AdaptiveColor::rgb(0x00635a, 0x80e4d3);
 pub(super) const ON_PRIMARY: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x102523);
 
 pub(super) fn scrim() -> AdaptiveColor {

@@ -19,20 +19,25 @@ pub(super) fn render(session: Session, row: Row) -> impl IntoElement {
                 .test_id(&format!("output-{}", row.id.0))
                 .flex_row()
                 .pt(px(4.0))
-                .child(view().w(px(62.0)).items_center().child(dynamic(move || {
-                    let icon = if row.collapsed.get() {
-                        Icon::Right
-                    } else {
-                        Icon::Chevron
-                    };
-                    control(
-                        &format!("toggle-output-{}", row.id.0),
-                        row.output_toggle_label(),
-                        move || row.toggle_output(),
-                    )
-                    .size(px(26.0))
-                    .child(icon.draw(15.0, theme::TEXT_SECONDARY))
-                })))
+                .child(
+                    view()
+                        .w(px(super::cell::GUTTER))
+                        .items_center()
+                        .child(dynamic(move || {
+                            let icon = if row.collapsed.get() {
+                                Icon::Right
+                            } else {
+                                Icon::Chevron
+                            };
+                            control(
+                                &format!("toggle-output-{}", row.id.0),
+                                row.output_toggle_label(),
+                                move || row.toggle_output(),
+                            )
+                            .size(px(26.0))
+                            .child(icon.draw(15.0, theme::TEXT_SECONDARY))
+                        })),
+                )
                 .child(
                     view().flex_1().min_w(px(0.0)).child(
                         when(

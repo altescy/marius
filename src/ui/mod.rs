@@ -1,5 +1,7 @@
 mod assistance;
 mod cell;
+mod completion;
+mod diagnostics;
 mod editor;
 mod execution;
 mod files;
@@ -22,12 +24,18 @@ mod widgets;
 use marius::ipynb::Document;
 use nsh_core::{element::desktop, prelude::*};
 
-use files::Workspace;
+use files::{Windows, Workspace};
 use session::Session;
 pub use theme::tokens;
 
 #[component]
 pub fn App() -> impl IntoElement {
+    let windows = Windows::new();
+    windows.bind();
+    notebook_window(windows, Document::blank()).id("main")
+}
+
+fn notebook_window(windows: Windows, document: Document) -> desktop::Window {
     let mut bar = nsh_core::desktop::TitleBarOptions::default();
     bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
     bar.height = Some(px(toolbar::HEIGHT));
@@ -35,15 +43,17 @@ pub fn App() -> impl IntoElement {
     attributes.title_bar = Some(bar);
     attributes.min_size = Some(Some(Size::new(px(760.0), px(420.0))));
     attributes.close_on_press = Some(false);
+    let (width, height) = crate::WINDOW_SIZE;
+    let initial = std::cell::RefCell::new(Some(document));
     desktop::window()
-        .id("main")
         .title("Marius")
+        .default_size(Size::new(px(width as f32), px(height as f32)))
         .attributes(attributes)
-        .content(|| workspace(Document::blank()))
+        .content(move || workspace(windows, initial.take().expect("window opened once")))
 }
 
-fn workspace(document: Document) -> impl IntoElement {
-    let workspace = Workspace::new(document);
+fn workspace(windows: Windows, document: Document) -> impl IntoElement {
+    let workspace = Workspace::new(windows, document);
     // Each document owns its reactive graph, shortcuts and kernel lifetime.
     view().flex_1().child(each(
         move || vec![workspace.generation.get()],
@@ -64,6 +74,7 @@ fn notebook(session: Session) -> impl IntoElement {
                 .element_ref(&session.list)
                 .test_id("notebook")
                 .estimated_item_size(px(105.0))
+                .content_padding_bottom(px(diagnostics::INSET))
                 .on_viewable_items_change(move |items: &ViewableItems| {
                     session.visible.set(items.viewable)
                 })
@@ -71,6 +82,7 @@ fn notebook(session: Session) -> impl IntoElement {
                 .w_full(),
         )
         .child(toolbar::status(session))
+        .child(diagnostics::render(session))
         .child(palette::render(session))
         .child(server::render(session))
 }

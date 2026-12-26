@@ -1,0 +1,276 @@
+//! Reversible changes to notebook rows. Source edits and kernel events stay
+//! outside this history, so moving a cell never rewinds its contents.
+use marius::notebook::{Cell, CellId, Kind, Output};
+use nsh_core::prelude::*;
+
+use super::{Row, Session};
+
+pub(super) enum Edit {
+    Insert(usize, Box<Detached>),
+    Remove(usize),
+    ReplaceOnly(Box<Detached>),
+    Move {
+        from: usize,
+        to: usize,
+    },
+    State {
+        index: usize,
+        kind: Kind,
+        outputs: Vec<Output>,
+        count: Option<usize>,
+    },
+}
+
+// Signals live for the whole session. Move the cell out of its signal while
+// detached so discarding a history branch also frees its source and outputs.
+pub(super) struct Detached {
+    row: Row,
+    cell: Cell,
+}
+
+impl Detached {
+    fn attach(self) -> Row {
+        let row = Row {
+            id: self.cell.id,
+            ..self.row
+        };
+        row.cell.set(self.cell);
+        row
+    }
+}
+
+impl Session {
+    fn new_id(self) -> CellId {
+        self.next_id.with(|id| {
+            let next = CellId(*id);
+            *id += 1;
+            next
+        })
+    }
+
+    fn detach(self, row: Row) -> Box<Detached> {
+        self.runtime.forget_displays(row.id);
+        row.last_run.set(None);
+        row.diagnostics.set(Vec::new());
+        // Reactivating a removed cell must not accept a pending kernel
+        // response for its old session ID. Keep its on-disk ID intact.
+        let mut cell = Cell::new(row.id, String::new(), Kind::Code);
+        row.cell.update(|live| std::mem::swap(live, &mut cell));
+        cell.id = self.new_id();
+        Box::new(Detached { row, cell })
+    }
+
+    fn insert_row(self, index: usize, row: Row) {
+        self.rows.update(|rows| {
+            rows.shift_insert(index, row.id, row);
+        });
+    }
+
+    // Positions are valid in both directions because every structural change
+    // passes through this history, regardless of the current selection.
+    fn apply(self, edit: Edit) -> Edit {
+        match edit {
+            Edit::Insert(index, cell) => {
+                self.insert_row(index, cell.attach());
+                Edit::Remove(index)
+            }
+            Edit::Remove(index) => {
+                let row = self.rows.with_untracked(|rows| rows[index]);
+                self.rows.update(|rows| {
+                    rows.shift_remove_index(index);
+                });
+                Edit::Insert(index, self.detach(row))
+            }
+            Edit::ReplaceOnly(cell) => {
+                let old = self.current();
+                let row = cell.attach();
+                self.rows.set(indexmap::IndexMap::from([(row.id, row)]));
+                Edit::ReplaceOnly(self.detach(old))
+            }
+            Edit::Move { from, to } => {
+                self.rows.update(|rows| rows.move_index(from, to));
+                Edit::Move { from: to, to: from }
+            }
+            Edit::State {
+                index,
+                mut kind,
+                mut outputs,
+                mut count,
+            } => {
+                let row = self.rows.with_untracked(|rows| rows[index]);
+                self.runtime.forget_displays(row.id);
+                row.reset_output_view();
+                row.last_run.set(None);
+                let changed_kind = row.cell.with_untracked(|cell| cell.kind != kind);
+                row.cell.update(|cell| {
+                    std::mem::swap(&mut kind, &mut cell.kind);
+                    std::mem::swap(&mut outputs, &mut cell.outputs);
+                    std::mem::swap(&mut count, &mut cell.count);
+                });
+                if changed_kind {
+                    self.invalidate_diagnostics(row);
+                }
+                Edit::State {
+                    index,
+                    kind,
+                    outputs,
+                    count,
+                }
+            }
+        }
+    }
+
+    fn record(self, inverse: Edit, after: usize) {
+        let before = self.selected.get_untracked();
+        self.history
+            .with(|history| history.record(inverse, before, after));
+        self.reveal(after);
+        self.file.changed();
+    }
+
+    pub fn can_undo_cell(self) -> bool {
+        self.history.with(|history| history.can_undo())
+    }
+
+    pub fn can_redo_cell(self) -> bool {
+        self.history.with(|history| history.can_redo())
+    }
+
+    pub fn undo_cell(self) {
+        self.replay(false);
+    }
+
+    pub fn redo_cell(self) {
+        self.replay(true);
+    }
+
+    fn replay(self, redo: bool) {
+        batch(|| {
+            let index = self.history.with(|history| {
+                if redo {
+                    history.redo(|edit| self.apply(edit))
+                } else {
+                    history.undo(|edit| self.apply(edit))
+                }
+            });
+            if let Some(index) = index {
+                self.reveal(index);
+                self.file.changed();
+            }
+        });
+    }
+
+    fn add_cell(self, index: usize, cell: Cell, edit: bool) {
+        batch(|| {
+            let row = self.owner.run(|| Row::new(cell));
+            self.insert_row(index, row);
+            self.record(Edit::Remove(index), index);
+            self.editing.set(edit);
+        });
+    }
+
+    pub(super) fn insert_at(self, index: usize, kind: Kind) {
+        self.add_cell(index, Cell::new(self.new_id(), String::new(), kind), true);
+    }
+
+    pub fn copy_cell(self) {
+        self.clipboard
+            .set(Some(self.current().cell.with_untracked(Cell::snapshot)));
+    }
+
+    pub fn cut_cell(self) {
+        self.copy_cell();
+        self.delete();
+    }
+
+    pub fn can_paste_cell(self) -> bool {
+        self.clipboard.with(Option::is_some)
+    }
+
+    pub fn paste_cell(self, above: bool) {
+        if let Some(cell) = self
+            .clipboard
+            .with_untracked(|clip| clip.as_ref().map(|c| c.duplicate(self.new_id())))
+        {
+            self.add_cell(
+                self.selected.get_untracked() + usize::from(!above),
+                cell,
+                false,
+            );
+        }
+    }
+
+    pub fn duplicate_cell(self) {
+        let cell = self
+            .current()
+            .cell
+            .with_untracked(|c| c.duplicate(self.new_id()));
+        self.add_cell(self.selected.get_untracked() + 1, cell, false);
+    }
+
+    pub fn move_cell(self, delta: isize) {
+        let from = self.selected.get_untracked();
+        let to = from.saturating_add_signed(delta).min(self.len() - 1);
+        if from != to {
+            batch(|| self.record(self.apply(Edit::Move { from, to }), to));
+        }
+    }
+
+    pub fn delete(self) {
+        let index = self.selected.get_untracked();
+        batch(|| {
+            let inverse = if self.len() == 1 {
+                let old = self.current();
+                let blank = self
+                    .owner
+                    .run(|| Row::new(Cell::new(self.new_id(), String::new(), Kind::Code)));
+                self.rows.set(indexmap::IndexMap::from([(blank.id, blank)]));
+                Edit::ReplaceOnly(self.detach(old))
+            } else {
+                self.apply(Edit::Remove(index))
+            };
+            self.record(inverse, index.min(self.len() - 1));
+        });
+    }
+
+    pub fn change_kind(self, kind: Kind) {
+        let row = self.current();
+        if row.cell.with_untracked(|cell| cell.kind == kind) {
+            return;
+        }
+        if kind == Kind::Code
+            && row
+                .cell
+                .with_untracked(|cell| cell.fields.contains_key("attachments"))
+        {
+            crate::ui::files::message("This cell has attachments. Keep it as Markdown or Raw.");
+            return;
+        }
+        self.reset_cell(kind);
+    }
+
+    pub fn clear(self) {
+        let row = self.current();
+        let kind = row.cell.with_untracked(|cell| {
+            (!cell.outputs.is_empty() || cell.count.is_some()).then_some(cell.kind)
+        });
+        if let Some(kind) = kind {
+            self.reset_cell(kind);
+        } else {
+            row.last_run.set(None);
+        }
+    }
+
+    fn reset_cell(self, kind: Kind) {
+        let index = self.selected.get_untracked();
+        batch(|| {
+            let inverse = self.apply(Edit::State {
+                index,
+                kind,
+                outputs: vec![],
+                count: None,
+            });
+            self.record(inverse, index);
+        });
+    }
+}

@@ -4,7 +4,12 @@ use nsh_core::{
     prelude::*,
 };
 
-use super::{execution::AfterRun, icons::Icon, session::Session, theme};
+use super::{
+    execution::{AfterRun, RunRange},
+    icons::Icon,
+    session::Session,
+    theme,
+};
 
 pub(super) fn button(
     id: &str,
@@ -31,6 +36,7 @@ pub(super) fn button(
 }
 
 pub(super) const HEIGHT: f32 = 54.0;
+pub(super) const STATUS_HEIGHT: f32 = 34.0;
 
 fn divider() -> View {
     view().w(px(1.0)).h(px(18.0)).mx(px(7.0)).bg(theme::BORDER)
@@ -89,13 +95,6 @@ pub(super) fn kind_items(
         .collect()
 }
 
-fn insert_menu(s: Session) {
-    let mut items = kind_items(None, move |kind| s.insert(kind));
-    items.push(MenuItem::separator());
-    items.push(MenuItem::new("Insert code cell above").on_select(move || s.insert_above()));
-    drop(desktop::popup_menu(items));
-}
-
 fn change_kind_menu(s: Session) {
     let current = s.current().cell.with_untracked(|c| c.kind);
     drop(desktop::popup_menu(kind_items(
@@ -104,32 +103,125 @@ fn change_kind_menu(s: Session) {
     )));
 }
 
-fn cell_menu(s: Session) {
-    let index = s.selected.get_untracked();
-    let row = s.current();
-    let (no_output, no_count) = row
-        .cell
-        .with_untracked(|cell| (cell.outputs.is_empty(), cell.count.is_none()));
-    drop(desktop::popup_menu(vec![
-        MenuItem::new("Move cell up")
-            .disabled(index == 0)
-            .on_select(move || s.move_cell(-1)),
-        MenuItem::new("Move cell down")
-            .disabled(index + 1 == s.len())
-            .on_select(move || s.move_cell(1)),
-        MenuItem::separator(),
-        MenuItem::new(row.output_toggle_label())
-            .disabled(no_output)
-            .on_select(move || row.toggle_output()),
-        MenuItem::new("Clear cell output")
-            .disabled(no_output && no_count)
-            .on_select(move || s.clear()),
-        MenuItem::new("Delete cell").on_select(move || s.delete()),
-    ]));
+// Only rebuild the native menu when a label or an item's availability changes.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct CellMenu {
+    run_above: bool,
+    run_below: bool,
+    paste: bool,
+    up: bool,
+    down: bool,
+    output: &'static str,
+    toggle: bool,
+    clear: bool,
+    undo: bool,
+    redo: bool,
+}
+
+impl CellMenu {
+    pub fn new(s: Session) -> Self {
+        let index = s.selected.get();
+        let row = s.current();
+        let (toggle, clear) = row.cell.with(|cell| {
+            let output = !cell.outputs.is_empty();
+            (output, output || cell.count.is_some())
+        });
+        Self {
+            run_above: s.can_run_range(RunRange::Above),
+            run_below: s.can_run_range(RunRange::Below),
+            paste: s.can_paste_cell(),
+            up: index > 0,
+            down: index + 1 < s.len(),
+            output: row.output_toggle_label(),
+            toggle,
+            clear,
+            undo: s.can_undo_cell(),
+            redo: s.can_redo_cell(),
+        }
+    }
+
+    pub fn items(self, session: impl Fn() -> Option<Session> + Copy + 'static) -> Vec<MenuItem> {
+        let item = move |label: &'static str, run: fn(Session)| {
+            MenuItem::new(label).on_select(move || {
+                if let Some(s) = session() {
+                    run(s);
+                }
+            })
+        };
+        vec![
+            item("Run above", |s| s.run_range(RunRange::Above)).disabled(!self.run_above),
+            item("Run below", |s| s.run_range(RunRange::Below)).disabled(!self.run_below),
+            MenuItem::separator(),
+            item("Copy cell", Session::copy_cell),
+            item("Cut cell", Session::cut_cell),
+            item("Paste cell below", |s| s.paste_cell(false)).disabled(!self.paste),
+            item("Paste cell above", |s| s.paste_cell(true)).disabled(!self.paste),
+            item("Duplicate cell", Session::duplicate_cell),
+            MenuItem::separator(),
+            item("Move cell up", |s| s.move_cell(-1)).disabled(!self.up),
+            item("Move cell down", |s| s.move_cell(1)).disabled(!self.down),
+            MenuItem::separator(),
+            item(self.output, |s| s.current().toggle_output()).disabled(!self.toggle),
+            item("Clear cell output", Session::clear).disabled(!self.clear),
+            item("Delete cell", Session::delete),
+            MenuItem::separator(),
+            item("Undo cell operation", Session::undo_cell).disabled(!self.undo),
+            item("Redo cell operation", Session::redo_cell).disabled(!self.redo),
+        ]
+    }
+}
+
+pub(super) fn cell_menu(s: Session) {
+    drop(desktop::popup_menu(CellMenu::new(s).items(move || Some(s))));
+}
+
+pub(super) fn cell_controls(s: Session) -> impl IntoElement {
+    let kind = computed(move || s.current().cell.with(|cell| cell.kind));
+    view()
+        .flex_row()
+        .items_center()
+        .bg(theme::SURFACE)
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme::BORDER)
+        .child(
+            control("kind", "Change cell type", move || change_kind_menu(s))
+                .w(auto())
+                .h(px(26.0))
+                .px(px(8.0))
+                .gap(px(4.0))
+                .child(
+                    text(move || kind_name(kind.get()))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::TEXT),
+                )
+                .child(Icon::Chevron.draw(14.0, theme::TEXT_SECONDARY)),
+        )
+        .child(when(
+            move || kind.get() == Kind::Code,
+            move || {
+                let label = if nsh_core::element::apple_keys() {
+                    "Run cell (⌘↩)"
+                } else {
+                    "Run cell (Ctrl+Enter)"
+                };
+                control("run", label, move || s.run(AfterRun::Stay))
+                    .h(px(26.0))
+                    .disabled(move || s.runtime.stopping())
+                    .opacity(move || if s.runtime.stopping() { 0.38_f32 } else { 1.0 })
+                    .child(Icon::Play.draw(16.0, theme::ACCENT))
+            },
+        ))
+        .child(
+            control("cell-actions", "Cell actions", move || cell_menu(s))
+                .h(px(26.0))
+                .child(Icon::More.draw(18.0, theme::TEXT)),
+        )
 }
 
 pub(super) fn header(s: Session) -> impl IntoElement {
-    let apple = nsh_core::element::apple_keys();
+    let keys = nsh_core::element::key_label(super::shortcuts::PALETTE);
     view()
         .test_id("toolbar")
         .window_drag(true)
@@ -164,71 +256,38 @@ pub(super) fn header(s: Session) -> impl IntoElement {
                         .text_size(px(14.0)),
                 ),
         )
+        .child(dynamic(move || {
+            s.runtime.progress().map(|(current, total)| {
+                text(format!("{current}/{total}"))
+                    .test_id("run-progress")
+                    .text_size(px(12.0))
+                    .text_color(theme::TEXT_SECONDARY)
+            })
+        }))
         .child(
-            view()
-                .flex_row()
-                .rounded(px(8.0))
-                .bg(theme::SURFACE_SUBTLE)
-                .items_center()
-                .child(
-                    control("add-code", "Insert code cell below", move || {
-                        s.insert(Kind::Code)
-                    })
-                    .child(Icon::Plus.draw(19.0, theme::TEXT)),
-                )
-                .child(view().w(px(1.0)).h(px(14.0)).bg(theme::BORDER))
-                .child(
-                    control("insert", "Insert cell below…", move || insert_menu(s))
-                        .w(px(25.0))
-                        .child(Icon::Chevron.draw(15.0, theme::TEXT)),
-                ),
-        )
-        .child(
-            control("kind", "Change cell type", move || change_kind_menu(s))
-                .w(px(112.0))
-                .px(px(10.0))
-                .child(
-                    text(move || s.current().cell.with(|c| kind_name(c.kind)))
-                        .flex_1()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::TEXT),
-                )
-                .child(Icon::Chevron.draw(15.0, theme::TEXT_SECONDARY)),
-        )
-        .child(
-            control("cell-actions", "Cell actions", move || cell_menu(s))
-                .child(Icon::More.draw(19.0, theme::TEXT)),
-        )
-        .child(divider())
-        .child(
-            control(
-                "run",
-                if apple {
-                    "Run cell (⌘↩)"
-                } else {
-                    "Run cell (Ctrl+Enter)"
+            when(
+                move || s.runtime.pending.get() > 0,
+                move || {
+                    let label = if nsh_core::element::apple_keys() {
+                        "Interrupt execution (⌘.)"
+                    } else {
+                        "Interrupt execution (Ctrl+.)"
+                    };
+                    control("interrupt", label, move || s.interrupt())
+                        .disabled(move || !s.can_interrupt())
+                        .opacity(move || if s.can_interrupt() { 1.0 } else { 0.38_f32 })
+                        .child(Icon::Stop.draw(18.0, theme::ERROR))
                 },
-                move || s.run(AfterRun::Stay),
             )
-            .w(px(76.0))
-            .gap(px(5.0))
-            .bg(theme::PRIMARY)
-            .hover(|style| style.bg(theme::PRIMARY_HOVER))
-            .active(|style| style.bg(theme::PRIMARY_PRESSED))
-            .child(Icon::Play.draw(15.0, theme::ON_PRIMARY))
-            .child(
-                text("Run")
-                    .text_color(theme::ON_PRIMARY)
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD),
-            ),
-        )
-        .child(
-            control("interrupt", "Interrupt execution", move || s.interrupt())
-                .disabled(move || !s.can_interrupt())
-                .opacity(move || if s.can_interrupt() { 1.0 } else { 0.38_f32 })
-                .child(Icon::Stop.draw(18.0, theme::TEXT)),
+            .otherwise(move || {
+                let enabled = computed(move || s.can_run_range(RunRange::All));
+                control("run-all", "Run all cells", move || {
+                    s.run_range(RunRange::All)
+                })
+                .disabled(move || !enabled.get())
+                .opacity(move || if enabled.get() { 1.0 } else { 0.38_f32 })
+                .child(Icon::RunAll.draw(20.0, theme::ACCENT))
+            }),
         )
         .child(
             control("restart", "Restart kernel", move || s.restart())
@@ -238,16 +297,16 @@ pub(super) fn header(s: Session) -> impl IntoElement {
         )
         .child(divider())
         .child(
-            control(
-                "commands",
-                if apple {
-                    "Search commands (⇧⌘P)"
-                } else {
-                    "Search commands (Ctrl+Shift+P)"
-                },
-                move || s.show_palette(),
-            )
-            .child(Icon::Search.draw(21.0, theme::TEXT)),
+            control("commands", "Search commands", move || s.show_palette())
+                .w(auto())
+                .px(px(9.0))
+                .gap(px(7.0))
+                .child(Icon::Search.draw(17.0, theme::TEXT))
+                .child(
+                    text(keys)
+                        .text_size(px(12.0))
+                        .text_color(theme::TEXT_SECONDARY),
+                ),
         )
 }
 
@@ -265,7 +324,7 @@ pub(super) fn status(s: Session) -> impl IntoElement {
         .flex_row()
         .items_center()
         .px(px(16.0))
-        .h(px(34.0))
+        .h(px(STATUS_HEIGHT))
         .gap(px(12.0))
         .border_t_1()
         .border_color(theme::BORDER)

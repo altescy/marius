@@ -4,6 +4,18 @@ Open a local Jupyter notebook (`.ipynb`, nbformat 4) from the **File** menu
 or start with a blank notebook. You can edit cells and view saved results
 without setting up a kernel.
 
+## Work with multiple notebooks
+
+**File → New Notebook** always opens a new window. **File → Open…** can
+open several files at once, one per window. Marius reuses an untouched
+blank notebook with no connected kernel. Opening a file that's already
+open brings its window forward and preserves your edits.
+
+Each notebook has its own kernel and editing history. **Save** applies to
+the active notebook. Close a window to end just that notebook's session.
+When you quit Marius, you can cancel at any unsaved or running notebook
+and keep all the windows and kernels open.
+
 ## Choose a kernel
 
 A kernel runs the code in your notebook and keeps variables available
@@ -59,21 +71,109 @@ If the connection drops, check the server for a kernel left running.
 ## Edit and run cells
 
 Click a cell or press **Enter** to edit it. Press **Escape** to return to
-command mode. Use **+** to add a code cell or its arrow to insert Markdown
-or raw text. Changing a cell's type clears its output.
+command mode. The selected cell has a toolbar at its top right. Use the
+cell type menu to switch between Code, Markdown and Raw. Changing the
+type clears the cell's output. Use **▶** to execute a code cell and
+**…** for cell actions, including copy, paste and undo. On macOS, the same
+actions are available under **Edit → Cell**. Use **Edit → Undo** for text
+edits and **Edit → Cell → Undo cell operation** for changes to whole cells.
+
+Use **▶▶** in the window toolbar or **Run all cells** in the command
+palette to run this notebook's nonempty code cells in order. To run only
+the cells before or after the selection, choose **Run above** or **Run
+below** from the cell's **…** menu. Both commands exclude the selected
+cell and run from top to bottom.
+
+The counter shows the current code cell and the total for the chosen
+range. Marius uses the code as it was
+when you started the run. It skips cells you delete or convert to another
+type before their turn. An error stops the rest of the batch.
+
+During execution, **▶▶** changes to **■**. Click it to interrupt the
+running cell and cancel pending runs in this window. You can still use
+**▶** on a cell to queue an individual run while other code is running.
+
+Click **+** below the selected cell's output to insert a code cell, or
+use the adjacent arrow to choose a cell type. To insert elsewhere, hover
+between cells or above the first cell to reveal the same controls.
+
+### Find a command
+
+Click the search icon or press **Mod+K** in either mode. **Mod** is Command on
+macOS and Control on Windows and Linux. **Alt** is Option on macOS.
+
+- Type part of a name, an abbreviation such as `rca` for **Run cell and
+  advance**, or a synonym such as `stop` for **Interrupt execution**.
+  With an empty search, the palette lists up to three recent commands
+  from this notebook session first.
+- Use **↓** or **Ctrl+N** for the next result and **↑** or **Ctrl+P** for
+  the previous one. Use Control even on macOS. Navigation skips unavailable
+  commands. Press **Enter** to run the highlighted command.
+- Press **Esc** to clear a search, then **Esc** again to close the palette.
+  **Mod+K** closes it in one step.
+- Read the shortcuts beside the results. For example, **Esc → A** means
+  leave the editor, then press **A**. In command mode, press **?** to
+  browse and run only commands with shortcuts.
+
+### Keyboard shortcuts
+
+These shortcuts work in both command and edit modes.
 
 | Action | Shortcut |
 | --- | --- |
-| Search commands | Mod+Shift+P |
-| Open / save / save as | Mod+O / Mod+S / Mod+Shift+S |
+| Search commands | Mod+K or Mod+Shift+P |
+| New / open notebook | Mod+N / Mod+O |
+| Save / save as | Mod+S / Mod+Shift+S |
+| Close the current window | Mod+W |
+| Run in place | Mod+Enter or Ctrl+Enter |
 | Run and advance | Shift+Enter |
-| Run in place | Ctrl+Enter |
 | Run and insert a cell below | Alt+Enter |
+| Interrupt execution / restart kernel | Mod+. / Mod+Shift+R |
+| Undo / redo a source edit in this cell | Mod+Z / Mod+Shift+Z |
+| Format cell | Mod+Shift+F |
+| List notebook diagnostics | Mod+Shift+M |
+| Next / previous message in this cell | F8 / Shift+F8 |
 
-**Mod** is Command on macOS and Control on Windows and Linux.
-**Alt** is Option on macOS. In command mode, use **↑** and **↓** to select
-cells, **A** or **B** to insert above or below, and **M** or **Y** to switch
-to Markdown or code.
+In command mode, use these keys with the selected cell.
+
+| Action | Shortcut |
+| --- | --- |
+| Edit cell / return to command mode | Enter / Esc |
+| Search commands / browse shortcuts | P / ? |
+| Select previous / next cell | ↑ / ↓ or K / J |
+| Go to first / last cell | G / Shift+G or Mod+↑ / Mod+↓ |
+| Move cell up / down | Alt+↑ / Alt+↓ or Alt+K / Alt+J |
+| Insert code above / below | A / B |
+| Insert Markdown above / below | Shift+A / Shift+B |
+| Change to code / Markdown / raw | Y / M / R |
+| Copy / cut cell | C / X |
+| Paste below / above | V / Shift+V |
+| Duplicate below | D |
+| Delete cell | Backspace or Delete |
+| Undo / redo a cell operation | Z / Shift+Z |
+| Toggle output / clear output | O / Mod+Backspace |
+| Toggle line numbers | L |
+| Open cell actions | . |
+| Choose kernel / configure Python tools | E / T |
+| List notebook diagnostics | W |
+
+### Copy and restore cells
+
+Press **C**, select another cell, then press **V** to paste below it or
+**Shift+V** to paste above it. **X** cuts the selected cell. The cell
+clipboard works across Marius windows and leaves the system text clipboard
+alone. **D** duplicates a cell directly below it without changing the
+clipboard. Copies include outputs, execution counts, metadata and attachments.
+Pasting and duplicating select the new cell in command mode.
+
+**Z** undoes the last cell insertion, deletion, cut, paste, duplication,
+move, type change or output clear in this notebook. **Shift+Z** redoes it.
+Deleting a cell takes effect immediately. Removing the only cell leaves
+an empty code cell. Press **Z** to restore the original.
+
+Marius keeps up to 100 cell operations per open notebook. **Mod+Z** and
+**Mod+Shift+Z** work separately on the selected cell's text. Neither
+history rolls back code execution or kernel variables.
 
 Use **Interrupt execution** to stop a running cell. **Restart kernel**
 clears variables and execution status icons. Existing outputs and execution
@@ -107,19 +207,25 @@ output.
 While the bundled ty server starts up, a suggestion marked **Used above**
 can appear before the full list. For example, if an earlier cell uses
 `pd.DataFrame`, you can type `pd.DataFr` and accept the suggestion with
-**Tab** as soon as ty verifies the reference. The full list and its
-documentation follow if you keep the menu open.
+**Tab** as soon as ty verifies the reference. Keep the menu open for the
+full list. When documentation is available, scroll over the panel beside
+the list to read it in full. Selecting another suggestion starts its
+documentation at the top.
 
 Marius checks every Python code cell when you open the notebook and
 when you pause after editing. This includes cells outside the window.
 Analysis follows notebook order, so results can differ from the live
 kernel state. Markdown and raw cells are skipped.
 
-- Click **Details** below a cell to see each message, line, column and tool.
+- A circle in the gutter marks an error and a triangle marks a warning.
+  Select the cell to see a message, line, column and tool above the status
+  bar. Use the arrows to browse messages or hover over a truncated message
+  to read it in full. While editing, the message follows the cursor.
+  The panel moves up if it would cover the cursor.
 - Click the error and warning counts in the status bar to list all notebook
   diagnostics in cell order. Filter by cell, tool, severity or message.
-  Click a result or select it with the arrow keys and press **Enter** to
-  move the cursor to the reported location. **Esc** returns to your work.
+  Click a result or select it with the arrow keys or **Ctrl+N** and
+  **Ctrl+P**. Press **Enter** to move the cursor to the reported location.
 
 ### Use a project's settings
 
@@ -182,3 +288,13 @@ project.
   WebKitGTK 6.0 on Linux or WebView2 on Windows.
 - For live Python controls, install `ipywidgets` and run the widget cell.
   Run it again after reopening the notebook or restarting the kernel.
+  Install `tqdm` in the same environment to display live progress bars
+  with `from tqdm.auto import tqdm`.
+
+Marius supports buttons, checkboxes, text and numeric inputs, sliders
+(including ranges), single and multiple selection, progress bars, labels,
+validation indicators and output widgets. Press **Enter** or leave a
+numeric field to commit its value. Tabs, accordions, stacks and boxes can
+group controls. Grid boxes use wrapping rows. HTML and HTMLMath display
+plain text without scripts, styling or math typesetting. Custom JavaScript
+widgets are unsupported.

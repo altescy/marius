@@ -3,7 +3,7 @@ use marius::{
     kernel::widget::{self, Change},
     notebook::Output,
 };
-use nsh_base::{SliderValue, slider};
+use nsh_base::{SliderValue, progress, slider};
 use nsh_core::{
     element::{
         desktop::{self, MenuItem},
@@ -87,6 +87,92 @@ pub(super) fn render(session: Session, id: String, output: Output) -> AnyElement
     control(session, id, Some(output), 0, 256)
 }
 
+// HTML widgets (including the labels on either side of a tqdm bar) are
+// untrusted. Decode character references without mounting a web view.
+fn html_text(value: &str) -> String {
+    if !value.contains(['<', '&']) {
+        return value.to_owned();
+    }
+    let fragment = scraper::Html::parse_fragment(value);
+    let mut result = String::new();
+    for node in fragment.root_element().descendants() {
+        match node.value() {
+            scraper::Node::Text(t)
+                if !node.ancestors().any(|parent| {
+                    parent
+                        .value()
+                        .as_element()
+                        .is_some_and(|e| matches!(e.name(), "script" | "style" | "template"))
+                }) =>
+            {
+                result.push_str(t)
+            }
+            scraper::Node::Element(e) if e.name() == "br" => result.push('\n'),
+            scraper::Node::Element(e)
+                if matches!(e.name(), "div" | "p" | "li") && !result.is_empty() =>
+            {
+                result.push('\n')
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn percentage(state: &Value) -> f32 {
+    let min = state["min"].as_f64().unwrap_or(0.0);
+    let max = state["max"].as_f64().unwrap_or(100.0);
+    if max <= min {
+        return 0.0;
+    }
+    let value = state["value"].as_f64().unwrap_or(min);
+    (100.0 * ((value - min) / (max - min)).clamp(0.0, 1.0)) as f32
+}
+
+#[derive(Clone, Copy)]
+struct Widget {
+    state: Memo<Arc<Value>>,
+    key: Stored<String>,
+    session: Session,
+}
+
+impl Widget {
+    fn string(self, field: &str) -> String {
+        self.state
+            .with(|v| v[field].as_str().unwrap_or_default().to_owned())
+    }
+
+    fn number(self, field: &str, default: f64) -> f64 {
+        self.state.with(|v| v[field].as_f64().unwrap_or(default))
+    }
+
+    fn disabled(self) -> bool {
+        self.state.with(|v| v["disabled"] == true)
+    }
+
+    fn set(self, field: &str, value: Value) {
+        if self.disabled() || self.state.with(|v| v[field] == value) {
+            return;
+        }
+        let id = self.key.get();
+        self.session
+            .widgets
+            .apply(Change::Update(id.clone(), json!({(field):value})));
+        self.session.send_widget(widget::update(&id, field, value));
+    }
+
+    fn caption(self) -> impl IntoElement {
+        when(
+            move || !self.string("description").is_empty(),
+            move || {
+                text(move || self.string("description"))
+                    .text_color(theme::TEXT_SECONDARY)
+                    .text_size(px(13.0))
+            },
+        )
+    }
+}
+
 fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: usize) -> AnyElement {
     let key = stored(id);
     let state = computed(move || {
@@ -96,68 +182,19 @@ fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: us
     });
     let kind =
         computed(move || state.with(|v| v["_model_name"].as_str().unwrap_or_default().to_owned()));
-    let property =
-        move |name: &str| state.with(|v| v[name].as_str().unwrap_or_default().to_owned());
-    let number = move |name: &str, default| state.with(|v| v[name].as_f64().unwrap_or(default));
-    let disabled = move || state.with(|v| v["disabled"] == true);
-    let set = move |field: &str, value: Value| {
-        if disabled() || state.with(|v| v[field] == value) {
-            return;
-        }
-        let id = key.get();
-        s.widgets
-            .apply(Change::Update(id.clone(), json!({(field):value})));
-        s.send_widget(widget::update(&id, field, value));
-    };
-    let caption = move || {
-        text(move || property("description"))
-            .text_color(theme::TEXT_SECONDARY)
-            .text_size(px(13.0))
+    let widget = Widget {
+        state,
+        key,
+        session: s,
     };
     dynamic(move || match kind.get().as_str() {
-        "IntSliderModel" | "FloatSliderModel" => {
-            let integer = kind.get() == "IntSliderModel";
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(caption())
-                .child(
-                    slider()
-                        .test_id("widget-slider")
-                        .accessibility_label(move || SharedString::from(property("description")))
-                        .track_style(|s| s.w(px(220.0)).h(px(26.0)).justify_center())
-                        .indicator_style(|s| s.h(px(5.0)).rounded(px(3.0)).bg(theme::BORDER))
-                        .range_style(|s| s.bg(theme::ACCENT).rounded(px(3.0)))
-                        .thumb_style(|s| {
-                            s.size(px(15.0))
-                                .rounded(px(8.0))
-                                .bg(theme::ACCENT)
-                                .border_1()
-                                .border_color(theme::SURFACE)
-                        })
-                        .min(move || number("min", 0.0))
-                        .max(move || number("max", 100.0))
-                        .step(move || number("step", 1.0).max(0.0))
-                        .disabled(disabled)
-                        .value(move || SliderValue::Single(number("value", 0.0)))
-                        .on_change(move |change: &SliderValue| {
-                            if let SliderValue::Single(n) = *change {
-                                set(
-                                    "value",
-                                    if integer {
-                                        json!(n.round() as i64)
-                                    } else {
-                                        json!(n)
-                                    },
-                                )
-                            }
-                        })
-                        .w(px(220.0)),
-                )
-                .child(text(move || number("value", 0.0).to_string()).text_color(theme::TEXT))
-                .into_element()
-        }
+        "IntProgressModel" | "FloatProgressModel" => progress_bar(widget),
+        model @ ("IntSliderModel"
+        | "FloatSliderModel"
+        | "IntRangeSliderModel"
+        | "FloatRangeSliderModel"
+        | "SelectionSliderModel"
+        | "SelectionRangeSliderModel") => slider_control(widget, model),
         "CheckboxModel" | "ToggleButtonModel" => button(
             "widget-checkbox",
             move || {
@@ -168,17 +205,17 @@ fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: us
                     } else {
                         "☐"
                     },
-                    property("description")
+                    widget.string("description")
                 ))
             },
-            move || set("value", json!(!state.with(|v| v["value"] == true))),
+            move || widget.set("value", json!(!state.with(|v| v["value"] == true))),
         )
         .into_element(),
         "ButtonModel" => button(
             "widget-button",
-            move || SharedString::from(property("description")),
+            move || SharedString::from(widget.string("description")),
             move || {
-                if !disabled() {
+                if !widget.disabled() {
                     s.send_widget(widget::click(&key.get()))
                 }
             },
@@ -193,66 +230,56 @@ fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: us
                 .map(|value| fallback(&Output::new(value.clone())));
             view().gap(px(4.0)).children(outputs).into_element()
         }),
-        "LabelModel" => text(move || property("value"))
-            .text_color(theme::TEXT)
-            .into_element(),
-        "TextModel" => view()
-            .flex_row()
-            .gap(px(8.0))
-            .items_center()
-            .child(caption())
-            .child(
-                view()
-                    .p(px(6.0))
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .rounded(px(5.0))
-                    .flex_1()
-                    .child(
-                        input()
-                            .test_id("widget-text")
-                            .value(move || property("value"))
-                            .placeholder(move || property("placeholder"))
-                            .text_color(theme::TEXT)
-                            .on_change(move |v: &str| set("value", json!(v))),
-                    ),
-            )
-            .into_element(),
-        "DropdownModel" => button(
-            "widget-dropdown",
-            move || {
-                let selected = state.with(|v| {
-                    v["index"]
-                        .as_u64()
-                        .and_then(|i| v["_options_labels"][i as usize].as_str())
-                        .unwrap_or("Choose")
-                        .to_owned()
-                });
-                SharedString::from(format!("{}  {selected} ▾", property("description")))
-            },
-            move || {
-                if disabled() {
-                    return;
-                }
-                let items = state.with(|v| {
-                    v["_options_labels"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                        .filter_map(|(i, label)| {
-                            Some(
-                                MenuItem::new(label.as_str()?.to_owned())
-                                    .on_select(move || set("index", json!(i))),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                });
-                drop(desktop::popup_menu(items));
-            },
-        )
+        "LabelModel" | "HTMLModel" | "HTMLMathModel" => {
+            let html = kind.get() != "LabelModel";
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(widget.caption())
+                .child(
+                    text(move || {
+                        let value = widget.string("value");
+                        if html { html_text(&value) } else { value }
+                    })
+                    .text_color(theme::TEXT),
+                )
+                .into_element()
+        }
+        "ValidModel" => text(move || {
+            let mark = if state.with(|v| v["value"] == true) {
+                "✓".to_owned()
+            } else {
+                format!("✗ {}", widget.string("readout"))
+            };
+            format!("{} {mark}", widget.string("description"))
+        })
+        .text_color(theme::TEXT)
         .into_element(),
-        "HBoxModel" | "VBoxModel" | "BoxModel" if depth < 6 && budget > 1 => {
+        name @ ("TextModel"
+        | "TextareaModel"
+        | "IntTextModel"
+        | "BoundedIntTextModel"
+        | "FloatTextModel"
+        | "BoundedFloatTextModel") => text_input(widget, name),
+        "RadioButtonsModel" | "ToggleButtonsModel"
+            if state.with(|v| {
+                v["_options_labels"]
+                    .as_array()
+                    .is_some_and(|labels| labels.len() <= 50)
+            }) =>
+        {
+            choice_buttons(widget, kind.get() == "RadioButtonsModel")
+        }
+        "RadioButtonsModel"
+        | "ToggleButtonsModel"
+        | "DropdownModel"
+        | "SelectModel"
+        | "SelectMultipleModel" => dropdown(widget),
+        "TabModel" | "AccordionModel" | "StackModel" if depth < 6 && budget > 1 => {
+            pages(widget, &kind.get(), depth, budget)
+        }
+        "HBoxModel" | "VBoxModel" | "BoxModel" | "GridBoxModel" if depth < 6 && budget > 1 => {
             let children = state.with(|v| {
                 v["children"]
                     .as_array()
@@ -263,8 +290,8 @@ fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: us
                     .collect::<Vec<_>>()
             });
             let share = (budget - 1) / children.len().max(1);
-            let container = if kind.get() == "HBoxModel" {
-                view().flex_row().flex_wrap()
+            let container = if matches!(kind.get().as_str(), "HBoxModel" | "GridBoxModel") {
+                view().flex_row().flex_wrap().items_center()
             } else {
                 view()
             };
@@ -284,4 +311,385 @@ fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: us
         }),
     })
     .into_element()
+}
+
+fn pages(widget: Widget, model: &str, depth: u8, budget: usize) -> AnyElement {
+    let state = widget.state.get();
+    let selected = state["selected_index"].as_u64().map(|n| n as usize);
+    let accordion = model == "AccordionModel";
+    let mut content = view().gap(px(4.0));
+    let mut tabs = view().flex_row().flex_wrap();
+    for (i, child) in state["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(50.min(budget - 1))
+        .enumerate()
+    {
+        let open = selected == Some(i);
+        if model != "StackModel" {
+            let title = state["titles"][i]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Page {}", i + 1));
+            let mark = match (accordion, open) {
+                (true, true) => "▾ ",
+                (true, false) => "▸ ",
+                (false, true) => "✓ ",
+                (false, false) => "",
+            };
+            let header = button("widget-page", format!("{mark}{title}"), move || {
+                widget.set(
+                    "selected_index",
+                    if accordion && open {
+                        Value::Null
+                    } else {
+                        json!(i)
+                    },
+                );
+            });
+            if accordion {
+                content = content.child(header);
+            } else {
+                tabs = tabs.child(header);
+            }
+        }
+        if open && let Some(id) = child.as_str().and_then(|c| c.strip_prefix("IPY_MODEL_")) {
+            content = content.child(control(
+                widget.session,
+                id.to_owned(),
+                None,
+                depth + 1,
+                budget - 1,
+            ));
+        }
+    }
+    if model == "TabModel" {
+        content = view().child(tabs).child(content);
+    }
+    content.into_element()
+}
+
+fn progress_bar(widget: Widget) -> AnyElement {
+    let state = widget.state;
+
+    let color = move || match widget.string("bar_style").as_str() {
+        "danger" => theme::ERROR,
+        "warning" => theme::WARNING,
+        "info" => theme::INFO,
+        _ => theme::ACCENT,
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(widget.caption())
+        .child(
+            progress()
+                .test_id("widget-progress")
+                .accessibility_label(move || SharedString::from(widget.string("description")))
+                .value(move || state.with(|v| percentage(v)))
+                .track_style(|s| {
+                    s.w(px(220.0))
+                        .h(px(10.0))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(theme::BORDER)
+                })
+                .indicator_style(move |s| s.h_full().rounded_full().bg(color)),
+        )
+        .into_element()
+}
+
+fn slider_control(widget: Widget, model: &str) -> AnyElement {
+    let state = widget.state;
+
+    let selection = model.starts_with("Selection");
+    let field = if selection { "index" } else { "value" };
+    let integer = !model.starts_with("Float");
+    let range = model.contains("Range");
+    let label = move |n: f64| {
+        if selection {
+            state.with(|v| {
+                v["_options_labels"][n as usize]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        } else {
+            n.to_string()
+        }
+    };
+    let value = move || {
+        state.with(|v| {
+            let value = &v[field];
+            if range {
+                SliderValue::Range(
+                    value[0].as_f64().unwrap_or_default(),
+                    value[1].as_f64().unwrap_or_default(),
+                )
+            } else {
+                SliderValue::Single(value.as_f64().unwrap_or_default())
+            }
+        })
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .child(widget.caption())
+        .child(
+            slider()
+                .test_id("widget-slider")
+                .accessibility_label(move || SharedString::from(widget.string("description")))
+                .track_style(|s| s.w(px(220.0)).h(px(26.0)).justify_center())
+                .indicator_style(|s| s.h(px(5.0)).rounded(px(3.0)).bg(theme::BORDER))
+                .range_style(|s| s.bg(theme::ACCENT).rounded(px(3.0)))
+                .thumb_style(|s| {
+                    s.size(px(15.0))
+                        .rounded(px(8.0))
+                        .bg(theme::ACCENT)
+                        .border_1()
+                        .border_color(theme::SURFACE)
+                })
+                .min(move || widget.number("min", 0.0))
+                .max(move || {
+                    if selection {
+                        state.with(|v| {
+                            v["_options_labels"]
+                                .as_array()
+                                .map_or(0, Vec::len)
+                                .saturating_sub(1) as f64
+                        })
+                    } else {
+                        widget.number("max", 100.0)
+                    }
+                })
+                .step(move || widget.number("step", 1.0).max(0.0))
+                .disabled(move || widget.disabled())
+                .value(value)
+                .on_change(move |change: &SliderValue| {
+                    let encode = |n: f64| {
+                        if integer {
+                            json!(n.round() as i64)
+                        } else {
+                            json!(n)
+                        }
+                    };
+                    widget.set(
+                        field,
+                        match *change {
+                            SliderValue::Single(n) => encode(n),
+                            SliderValue::Range(lo, hi) => json!([encode(lo), encode(hi)]),
+                        },
+                    );
+                })
+                .w(px(220.0)),
+        )
+        .child(when(
+            move || state.with(|v| v["readout"] != false),
+            move || {
+                text(move || match value() {
+                    SliderValue::Single(n) => label(n),
+                    SliderValue::Range(lo, hi) => format!("{} – {}", label(lo), label(hi)),
+                })
+                .text_color(theme::TEXT)
+            },
+        ))
+        .into_element()
+}
+
+fn choice_buttons(widget: Widget, radio: bool) -> AnyElement {
+    let state = widget.state;
+
+    let options = state.with(|v| {
+        v["_options_labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, label)| {
+                let mark = match (radio, v["index"] == i) {
+                    (true, true) => "◉ ",
+                    (true, false) => "○ ",
+                    (false, true) => "✓ ",
+                    (false, false) => "",
+                };
+                Some(button(
+                    "widget-option",
+                    format!("{mark}{}", label.as_str()?),
+                    move || widget.set("index", json!(i)),
+                ))
+            })
+            .collect::<Vec<_>>()
+    });
+    let buttons = if radio {
+        view().items_start()
+    } else {
+        view().flex_row().flex_wrap()
+    };
+    view()
+        .flex_row()
+        .gap(px(8.0))
+        .child(widget.caption())
+        .child(buttons.children(options))
+        .into_element()
+}
+
+fn dropdown(widget: Widget) -> AnyElement {
+    let state = widget.state;
+    button(
+        "widget-dropdown",
+        move || {
+            let selected = state.with(|v| {
+                let labels = &v["_options_labels"];
+                let label = |index: &Value| labels[index.as_u64()? as usize].as_str();
+                if let Some(indices) = v["index"].as_array()
+                    && !indices.is_empty()
+                {
+                    indices
+                        .iter()
+                        .filter_map(label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    label(&v["index"]).unwrap_or("Choose").to_owned()
+                }
+            });
+            SharedString::from(format!("{}  {selected} ▾", widget.string("description")))
+        },
+        move || {
+            if widget.disabled() {
+                return;
+            }
+            let items = state.with(|v| {
+                v["_options_labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(i, label)| {
+                        let checked = v["index"]
+                            .as_array()
+                            .map_or_else(|| v["index"] == i, |indices| indices.contains(&json!(i)));
+                        Some(
+                            MenuItem::new(label.as_str()?.to_owned())
+                                .checked(checked)
+                                .on_select(move || {
+                                    let next = state.with(|v| select_index(&v["index"], i));
+                                    widget.set("index", next);
+                                }),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+            drop(desktop::popup_menu(items));
+        },
+    )
+    .into_element()
+}
+
+fn select_index(current: &Value, i: usize) -> Value {
+    let Some(indices) = current.as_array() else {
+        return json!(i);
+    };
+    let mut indices = indices.clone();
+    if indices.contains(&json!(i)) {
+        indices.retain(|n| n != i);
+    } else {
+        indices.push(json!(i));
+        indices.sort_by_key(Value::as_u64);
+    }
+    Value::Array(indices)
+}
+
+fn text_input(widget: Widget, model: &str) -> AnyElement {
+    let field = input()
+        .test_id("widget-text")
+        .multiline(model == "TextareaModel")
+        .readonly(move || widget.disabled())
+        .placeholder(move || widget.string("placeholder"))
+        .text_color(theme::TEXT);
+    let field = if matches!(model, "TextModel" | "TextareaModel") {
+        field
+            .value(move || widget.string("value"))
+            .on_change(move |v: &str| widget.set("value", json!(v)))
+    } else {
+        // A sign or an incomplete decimal is valid while editing. Commit
+        // numbers on Return or blur and revert invalid drafts.
+        let draft = signal(None::<String>);
+        let integer = model.contains("Int");
+        let commit = move || {
+            if let Some(raw) = draft.get_untracked() {
+                if let Some(value) = widget.state.with(|v| parse_number(v, integer, raw.trim())) {
+                    widget.set("value", value);
+                }
+                draft.set(None);
+            }
+        };
+        field
+            .value(move || {
+                draft
+                    .get()
+                    .unwrap_or_else(|| widget.state.with(|v| v["value"].to_string()))
+            })
+            .on_change(move |v: &str| draft.set(Some(v.to_owned())))
+            .on_submit(move |_: &str| commit())
+            .on_blur(commit)
+    };
+    view()
+        .flex_row()
+        .gap(px(8.0))
+        .items_center()
+        .child(widget.caption())
+        .child(
+            view()
+                .p(px(6.0))
+                .border_1()
+                .border_color(theme::BORDER)
+                .rounded(px(5.0))
+                .min_w(px(100.0))
+                .flex_1()
+                .child(field),
+        )
+        .into_element()
+}
+
+fn parse_number(state: &Value, integer: bool, text: &str) -> Option<Value> {
+    if integer {
+        let n = text.parse::<i64>().ok()?;
+        Some(json!(
+            n.max(state["min"].as_i64().unwrap_or(i64::MIN))
+                .min(state["max"].as_i64().unwrap_or(i64::MAX))
+        ))
+    } else {
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+        Some(json!(
+            n.max(state["min"].as_f64().unwrap_or(f64::MIN))
+                .min(state["max"].as_f64().unwrap_or(f64::MAX))
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_fields_preserve_types_and_reject_incomplete_edits() {
+        let bounds = json!({"min": -2, "max": 8});
+        assert_eq!(parse_number(&bounds, true, "42"), Some(json!(8)));
+        assert_eq!(parse_number(&bounds, true, "1.5"), None);
+        assert_eq!(parse_number(&bounds, false, "-1.5"), Some(json!(-1.5)));
+        assert_eq!(parse_number(&bounds, false, "-"), None);
+        assert_eq!(parse_number(&bounds, false, "NaN"), None);
+    }
+
+    #[test]
+    fn progress_clamps_out_of_range_and_degenerate_updates() {
+        assert_eq!(percentage(&json!({"value": -1})), 0.0);
+        assert_eq!(percentage(&json!({"min": 2, "max": 2, "value": 2})), 0.0);
+        assert_eq!(percentage(&json!({"max": 0.25, "value": 0.5})), 100.0);
+    }
 }

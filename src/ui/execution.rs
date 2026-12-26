@@ -1,18 +1,50 @@
 use marius::{
-    kernel::{self, Client, Event, Request, Target},
-    notebook::{CellId, Kind, Output},
+    kernel::{self, Client, Event, Outcome, Request, Target},
+    notebook::{Cell, CellId, Kind, Output},
 };
 use nsh_base::alert_dialog;
 use nsh_core::prelude::*;
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
-use super::{files::message, session::Session};
+use super::{
+    files::message,
+    session::{Row, Session},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum AfterRun {
     Stay,
     Advance,
     Insert,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RunRange {
+    All,
+    Above,
+    Below,
+}
+
+impl RunRange {
+    fn indices(self, s: Session) -> std::ops::Range<usize> {
+        let len = s.len();
+        match self {
+            Self::All => 0..len,
+            Self::Above => 0..s.selected.get().min(len),
+            Self::Below => (s.selected.get() + 1).min(len)..len,
+        }
+    }
+
+    fn confirmation(self) -> &'static str {
+        match self {
+            Self::All => "Run all nonempty code cells in this notebook?",
+            Self::Above => "Run all nonempty code cells above the selected cell?",
+            Self::Below => "Run all nonempty code cells below the selected cell?",
+        }
+    }
 }
 
 impl Session {
@@ -25,14 +57,40 @@ impl Session {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct Submission {
+    cell: CellId,
+    code: Arc<String>,
+    revision: u64,
+    progress: Option<(usize, usize)>,
+}
+
+fn executable(cell: &Cell) -> bool {
+    cell.kind == Kind::Code && !cell.source().trim().is_empty()
+}
+
+impl Submission {
+    fn snapshot(row: Row) -> Option<Self> {
+        row.cell.with_untracked(|cell| {
+            executable(cell).then(|| Self {
+                cell: row.id,
+                code: cell.shared_source(),
+                revision: cell.source_revision(),
+                progress: None,
+            })
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Runtime {
     client: Stored<Option<Client>>,
     generation: Stored<u64>,
-    choosing: Stored<bool>,
+    choosing: Signal<bool>,
+    stopping: Signal<bool>,
     displays: Stored<HashMap<String, Vec<(CellId, usize)>>>,
-    // Keep source revisions in the same FIFO order as the kernel's requests.
-    submitted: Signal<VecDeque<(CellId, u64)>>,
+    // Only the front request reaches the kernel. The rest remain cancellable here.
+    submitted: Signal<VecDeque<Submission>>,
     pub pending: Memo<usize>,
     pub running: Signal<Option<CellId>>,
     connected: Signal<bool>,
@@ -45,7 +103,8 @@ impl Runtime {
         Self {
             client: stored(None),
             generation: stored(0),
-            choosing: stored(false),
+            choosing: signal(false),
+            stopping: signal(false),
             displays: stored(HashMap::new()),
             submitted,
             pending: computed(move || submitted.with(VecDeque::len)),
@@ -65,9 +124,30 @@ impl Runtime {
         self.connected.get()
     }
 
+    pub fn progress(self) -> Option<(usize, usize)> {
+        self.submitted
+            .with(|queue| queue.front().and_then(|entry| entry.progress))
+    }
+
+    fn starting(self) -> bool {
+        self.connected.get() && !self.ready.get()
+    }
+
+    pub fn stopping(self) -> bool {
+        self.stopping.get()
+    }
+
+    fn interrupt_active(self) {
+        self.client.with(|client| {
+            if let Some(client) = client {
+                client.interrupt();
+            }
+        });
+    }
+
     pub fn queued(self, id: CellId) -> bool {
         self.submitted
-            .with(|requests| requests.iter().any(|&(cell, _)| cell == id))
+            .with(|requests| requests.iter().any(|entry| entry.cell == id))
     }
 
     pub fn forget_displays(self, cell: CellId) {
@@ -80,7 +160,9 @@ impl Runtime {
     }
 
     pub fn status(self) -> String {
-        if self.connected.get() && !self.ready.get() {
+        if self.stopping.get() {
+            "Stopping…".into()
+        } else if self.starting() {
             "Starting kernel…".into()
         } else if self.running.get().is_some() {
             match self.pending.get().saturating_sub(1) {
@@ -111,6 +193,7 @@ impl Session {
         });
         rt.submitted.update(VecDeque::clear);
         rt.running.set(None);
+        rt.stopping.set(false);
         rt.ready.set(false);
         rt.connected.set(false);
     }
@@ -132,18 +215,21 @@ impl Session {
         });
     }
     pub fn can_interrupt(self) -> bool {
-        self.runtime.running.get().is_some()
+        let rt = self.runtime;
+        rt.ready.get() && rt.pending.get() > 0 && !rt.stopping()
     }
 
     pub fn interrupt(self) {
-        if self.runtime.running.get_untracked().is_none() {
+        if !self.can_interrupt() {
             return;
         }
-        self.runtime.client.with(|client| {
-            if let Some(client) = client {
-                client.interrupt();
-            }
-        });
+        self.runtime.stopping.set(true);
+        self.runtime.submitted.update(|queue| queue.truncate(1));
+        // Between cells the next request may be in flight. The kernel ignores
+        // interrupts while idle, so wait for Started in that case.
+        if self.runtime.running.get_untracked().is_some() {
+            self.runtime.interrupt_active();
+        }
     }
 
     pub fn restart(self) {
@@ -191,56 +277,129 @@ impl Session {
             return;
         }
         let row = self.current();
-        let Some((code, revision)) = row.cell.with_untracked(|cell| {
-            (cell.kind == Kind::Code && !cell.source().trim().is_empty())
-                .then(|| (cell.source().to_owned(), cell.source_revision()))
-        }) else {
+        let Some(entry) = Submission::snapshot(row) else {
             self.editing.set(false);
             self.after_run(action);
             return;
         };
+        self.submit(VecDeque::from([entry]), action, None);
+    }
+
+    pub fn can_run_range(self, range: RunRange) -> bool {
         let rt = self.runtime;
+        if rt.choosing() || rt.starting() || rt.pending.get() != 0 {
+            return false;
+        }
+        let indices = range.indices(self);
+        self.rows
+            .with(|rows| rows[indices].values().any(|row| row.cell.with(executable)))
+    }
+
+    pub fn run_range(self, range: RunRange) {
+        if self.palette.get_untracked().is_some()
+            || self.server_open.get_untracked()
+            || !self.can_run_range(range)
+        {
+            return;
+        }
+        let indices = range.indices(self);
+        let mut queue: VecDeque<_> = self.rows.with_untracked(|rows| {
+            rows[indices]
+                .values()
+                .copied()
+                .filter_map(Submission::snapshot)
+                .collect()
+        });
+        let total = queue.len();
+        for (index, entry) in queue.iter_mut().enumerate() {
+            entry.progress = Some((index + 1, total));
+        }
+        self.submit(queue, AfterRun::Stay, Some(range));
+    }
+
+    fn submit(self, entries: VecDeque<Submission>, action: AfterRun, range: Option<RunRange>) {
+        let rt = self.runtime;
+        if rt.choosing() || rt.stopping.get_untracked() {
+            return;
+        }
+        if rt.connected.get_untracked() {
+            self.enqueue(entries, action);
+            return;
+        }
         let Some(target) = self.target() else {
             self.environment_menu();
             return;
         };
-        if rt.choosing.replace(true) {
-            return;
-        }
+        let generation = rt.generation();
+        rt.choosing.set(true);
         self.owner.run(|| {
             spawn(async move {
-                if !rt.connected.get_untracked() {
-                    let (title, description) = super::kernels::confirmation(&target);
-                    let choice = alert_dialog()
-                        .title(title)
-                        .description(description)
-                        .cancel("cancel", "Cancel")
-                        .action("run", "Run")
-                        .show()
-                        .await;
-                    if !matches!(choice, Ok(answer) if answer.action.as_deref() == Some("run")) {
-                        rt.choosing.replace(false);
-                        return;
-                    }
-                    self.connect(target);
+                let (title, mut description) = super::kernels::confirmation(&target);
+                if let Some(range) = range {
+                    description = format!("{}\n\n{description}", range.confirmation());
                 }
-                rt.choosing.replace(false);
-                let request = Request { cell: row.id, code };
-                let sent = rt
-                    .client
-                    .with(|c| c.as_ref().is_some_and(|client| client.execute(request)));
-                if sent {
-                    rt.submitted
-                        .update(|requests| requests.push_back((row.id, revision)));
-                    if self.current().id == row.id {
-                        self.after_run(action);
-                    }
-                } else {
-                    self.reset_kernel();
-                    message("Kernel disconnected. Run the cell again to reconnect.");
+                let choice = alert_dialog()
+                    .title(title)
+                    .description(description)
+                    .cancel("cancel", "Cancel")
+                    .action("run", "Run")
+                    .show()
+                    .await;
+                rt.choosing.set(false);
+                if generation == rt.generation()
+                    && matches!(choice, Ok(answer) if answer.action.as_deref() == Some("run"))
+                {
+                    self.connect(target);
+                    self.enqueue(entries, action);
                 }
             })
         });
+    }
+
+    fn enqueue(self, mut entries: VecDeque<Submission>, action: AfterRun) {
+        let rt = self.runtime;
+        let first = entries[0].cell;
+        let idle = rt.pending.get_untracked() == 0;
+        rt.submitted.update(|queue| queue.append(&mut entries));
+        if idle && !self.dispatch_next() {
+            return;
+        }
+        if self.current().id == first {
+            self.after_run(action);
+        }
+    }
+
+    fn dispatch_next(self) -> bool {
+        let rt = self.runtime;
+        // Editing does not change a submitted snapshot. A deleted or converted
+        // cell, however, no longer has a destination for execution results.
+        rt.submitted.update(|queue| {
+            while let Some(entry) = queue.front() {
+                if self.rows.with_untracked(|rows| {
+                    rows.get(&entry.cell)
+                        .is_some_and(|row| row.cell.with_untracked(|c| c.kind == Kind::Code))
+                }) {
+                    break;
+                }
+                queue.pop_front();
+            }
+        });
+        let request = rt.submitted.with_untracked(|queue| {
+            queue.front().map(|entry| Request {
+                cell: entry.cell,
+                code: entry.code.as_ref().clone(),
+            })
+        });
+        let Some(request) = request else { return false };
+        if rt
+            .client
+            .with(|c| c.as_ref().is_some_and(|client| client.execute(request)))
+        {
+            return true;
+        }
+        self.reset_kernel();
+        message("Kernel disconnected. Run the cell again to reconnect.");
+        false
     }
 
     fn connect(self, launch: Target) {
@@ -323,17 +482,28 @@ impl Session {
             }
             Event::Started(id) => {
                 rt.running.set(Some(id));
+                if rt.stopping.get_untracked() {
+                    rt.interrupt_active();
+                }
                 id
             }
             Event::Output(id, _) | Event::Display(id, ..) | Event::Clear(id) => id,
             Event::Finished(id, _, outcome) => {
                 rt.running.set(None);
-                rt.submitted.update(|requests| {
-                    if let Some((cell, revision)) = requests.pop_front() {
-                        debug_assert_eq!(cell, id);
-                        completed = Some((revision, outcome));
+                rt.stopping.set(false);
+                rt.submitted.update(|queue| {
+                    if let Some(entry) = queue.pop_front() {
+                        debug_assert_eq!(entry.cell, id);
+                        completed = Some((entry.revision, outcome));
+                        if entry.progress.is_some() && outcome != Outcome::Completed {
+                            // Keep any individual runs queued after the batch.
+                            queue.retain(|next| next.progress.is_none());
+                        }
                     }
                 });
+                if rt.pending.get_untracked() > 0 {
+                    self.dispatch_next();
+                }
                 id
             }
             Event::Failed(reason) => {
