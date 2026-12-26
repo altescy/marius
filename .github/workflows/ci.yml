@@ -50,8 +50,10 @@ jobs:
       - name: Test Python and Jupyter integration
         if: runner.os == 'Linux'
         run: |
-          uv venv --no-project --python 3.12 target/integration
-          uv pip install --python target/integration/bin/python -r packaging/editor-tools.txt \
+          # Keep the virtual environment out of the Rust target cache.
+          venv="$RUNNER_TEMP/integration"
+          uv venv --no-project --python 3.12 "$venv"
+          export MARIUS_TEST_PYTHON="$venv/bin/python"
+          uv pip install --python "$MARIUS_TEST_PYTHON" -r packaging/editor-tools.txt \
             ipykernel matplotlib nbformat pandas plotly ipywidgets jupyter-server
-          MARIUS_TEST_PYTHON="$PWD/target/integration/bin/python" \
-            cargo test --locked -- --ignored --test-threads=1 --skip analysis_timings --skip configured_checkers
+          cargo test --locked -- --ignored --test-threads=1 --skip analysis_timings --skip configured_checkers
