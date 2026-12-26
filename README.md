@@ -1,4 +1,4 @@
-# Marius
+# 🔭  Marius
 
 Marius is a native desktop editor for Jupyter notebooks on macOS, Windows
 and Linux. You can open, edit and save local `.ipynb` files without Python
@@ -7,6 +7,11 @@ or a Jupyter server.
 Combine code and Markdown in one notebook and run cells with a local or
 remote Jupyter kernel. You can sort and filter tables, zoom in on figures
 and interact with Plotly charts and widgets.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/marius-dark.png">
+  <img src="docs/images/marius-light.png" alt="Marius on macOS showing a Python notebook with a stacked area chart of bike rentals and a table of peak times by neighborhood.">
+</picture>
 
 ## Install on macOS
 
