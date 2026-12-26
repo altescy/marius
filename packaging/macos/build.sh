@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+version=$(cargo metadata --locked --no-deps --format-version 1 | plutil -extract packages.0.version raw -o - -)
+if [ "$#" -gt 0 ] && [ "$1" != "v$version" ]; then
+    echo "Expected tag v$version from Cargo.toml, got $1" >&2
+    exit 1
+fi
 cargo build --release --locked --bin marius
 target="${CARGO_TARGET_DIR:-target}"
 contents="$target/Marius.app/Contents"
@@ -22,4 +27,6 @@ done
 iconutil -c icns "$iconset" -o "$contents/Resources/Marius.icns"
 
 cp packaging/macos/Info.plist "$contents/Info.plist"
+plutil -insert CFBundleVersion -string "$version" "$contents/Info.plist"
+plutil -insert CFBundleShortVersionString -string "$version" "$contents/Info.plist"
 install -m 755 "$target/release/marius" "$contents/MacOS/Marius"
