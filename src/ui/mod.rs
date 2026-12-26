@@ -1,6 +1,8 @@
 mod assistance;
 mod cell;
 mod completion;
+#[cfg(target_os = "macos")]
+mod default_app;
 mod diagnostics;
 mod editor;
 mod execution;
@@ -33,6 +35,8 @@ pub use theme::tokens;
 pub fn App() -> impl IntoElement {
     let windows = Windows::new();
     windows.bind();
+    #[cfg(target_os = "macos")]
+    spawn(default_app::offer());
     notebook_window(windows, Document::blank()).id("main")
 }
 

@@ -24,6 +24,11 @@ Releases use an ad hoc signature and are not notarized by Apple. macOS may
 block the first launch. If you trust the download, follow
 [Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445).
 
+On first launch, Marius asks if you want it to open `.ipynb` files by
+default, unless it already does. To change this later, select a notebook
+in Finder, choose **File > Get Info**, select an app under **Open with**,
+then click **Change All**.
+
 ## Get started
 
 1. Launch Marius or [run it from source](docs/build.md).

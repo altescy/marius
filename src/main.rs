@@ -13,6 +13,7 @@ use nsh_core::{element::Root, file_type::FILE_SCHEME, platform::Appearance};
 use platform::{AppOptions, AppSource};
 
 const WINDOW_SIZE: (i32, i32) = (980, 780);
+const APP_ID: &str = "com.altescy.marius";
 
 fn root() -> Root {
     Root::of::<ui::App>()
@@ -24,7 +25,7 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         AppSource::Rust(root()),
         AppOptions {
-            app_id: "com.altescy.marius".into(),
+            app_id: APP_ID.into(),
             title: "Marius".into(),
             size: WINDOW_SIZE,
             appearance: Appearance::System,
