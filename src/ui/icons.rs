@@ -1,0 +1,70 @@
+use nsh_core::{
+    element::{ImageSrc, svg},
+    prelude::*,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Icon {
+    Notebook,
+    Folder,
+    Insert,
+    Waiting,
+    Running,
+    Complete,
+    Error,
+    Interrupted,
+    Plus,
+    Minus,
+    Left,
+    Right,
+    Expand,
+    Chevron,
+    More,
+    Play,
+    Stop,
+    Restart,
+    Search,
+    Kernel,
+    Close,
+}
+
+impl Icon {
+    pub fn draw(self, size: f32, color: AdaptiveColor) -> impl IntoElement {
+        let path = match self {
+            Self::Folder => "M3 8v-2q0-2 2-2h4l3 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V8ZM3 10h18",
+            Self::Insert => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12h8m-4-4v8",
+            Self::Waiting => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+            Self::Running => "M12 3a9 9 0 1 1-8 5",
+            Self::Complete => "M4.5 12.5 10 18 20 6",
+            Self::Error => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7.5v5M12 16v.3",
+            Self::Interrupted => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM9 9h6v6H9Z",
+            Self::Notebook => "M6 3h12q2 0 2 2v14q0 2-2 2H6q-2 0-2-2V5q0-2 2-2ZM9 3v18m4-13h3",
+            Self::Minus => "M5 12h14",
+            Self::Left => "M15 6l-6 6 6 6",
+            Self::Right => "M9 6l6 6-6 6",
+            Self::Expand => "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7",
+            Self::Plus => "M5 12h14M12 5v14",
+            Self::Chevron => "M6 9l6 6 6-6",
+            Self::More => "M5 12h.1M12 12h.1M19 12h.1",
+            Self::Play => "M6.5 4.5v15L20 12Z",
+            Self::Stop => "M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2Z",
+            Self::Restart => "M4 10a8 8 0 1 1 1 6M4 4v6h6",
+            Self::Search => "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15 15l6 6",
+            Self::Kernel => {
+                "M5 5h14v14H5ZM9 9h6v6H9ZM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"
+            }
+            Self::Close => "M6 6l12 12M18 6 6 18",
+        };
+        let fill = if matches!(self, Self::Play) {
+            "currentColor"
+        } else {
+            "none"
+        };
+        let stroke = if matches!(self, Self::More) { 3.6 } else { 1.9 };
+        svg(ImageSrc::svg_markup(&format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="{fill}" stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+        )))
+        .size(px(size))
+        .text_color(color)
+    }
+}

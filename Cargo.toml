@@ -1,0 +1,48 @@
+[package]
+name = "marius"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+dirs = "6"
+futures-util = "0.3"
+indexmap = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+plotly = "0.14.1"
+scraper = { version = "0.25", default-features = false }
+url = "2"
+jupyter-protocol = "2.0.3"
+jupyter-zmq-client = "3.0.1"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+tempfile = "3"
+toml = "1.2"
+tokio = { version = "1", features = ["process", "sync", "time", "macros", "rt-multi-thread", "io-util", "net"] }
+uuid = { version = "1", features = ["v4"] }
+nsh-core = { version = "=0.11.0", features = ["svg"] }
+nsh-base = { version = "=0.11.0", default-features = false, features = ["editor", "highlight"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.11.0", default-features = false, features = ["editor", "highlight"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["editor", "highlight", "webview"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["editor", "highlight", "webview"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+nsh-engine = { version = "=0.11.0", default-features = false }
+nsh-testing = { version = "=0.11.0", default-features = false }
+
+[profile.dev]
+debug = 1

@@ -1,0 +1,1595 @@
+mod input;
+#[cfg(unix)]
+mod performance;
+
+use std::time::Duration;
+
+use super::{files::Workspace, session::Session};
+use marius::{
+    ipynb::Document,
+    notebook::{Cell, CellId, Kind, Output},
+};
+use nsh_core::{
+    element::{Root, desktop},
+    prelude::*,
+};
+use serde_json::json;
+
+fn numbered_lines(count: usize) -> String {
+    (0..count)
+        .map(|i| format!("record-{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[component]
+fn LargeNotebook() -> impl IntoElement {
+    desktop::window().id("main").content(|| {
+        let mut doc = Document::blank();
+        doc.cells = (1..=1000)
+            .map(|i| {
+                let code = match i {
+                    1 => "import math".to_owned(),
+                    2 => "# Reconstruct".to_owned(),
+                    750 => numbered_lines(240),
+                    _ => format!("print({i})\n").repeat(i as usize % 6 + 1),
+                };
+                Cell::new(CellId(i), code, Kind::Code)
+            })
+            .collect();
+        let workspace = Workspace::new(doc);
+        let session = Session::new(workspace, workspace.take());
+        let inject = move |lines: usize| {
+            session.current().cell.update(|cell| {
+                cell.outputs = vec![Output::new(
+                    json!({"output_type":"stream","name":"stdout","text":numbered_lines(lines)}),
+                )];
+            })
+        };
+        let control = |id: &str, f: Box<dyn Fn()>| view().test_id(id).size(px(20.0)).on_press(f);
+        view()
+            .flex_1()
+            .child(
+                view()
+                    .flex_row()
+                    .child(control("first", Box::new(move || session.jump(0))))
+                    .child(control("middle", Box::new(move || session.jump(499))))
+                    .child(control("last", Box::new(move || session.jump(999))))
+                    .child(control("short", Box::new(move || inject(2))))
+                    .child(control("long", Box::new(move || inject(12))))
+                    .child(control("stream", Box::new(move || inject(240))))
+                    .child(control(
+                        "halfway",
+                        Box::new(move || session.list.scroll_to_offset(px(2180.), false)),
+                    ))
+                    .child(control(
+                        "bottom",
+                        Box::new(move || session.list.scroll_to_offset(px(4140.), false)),
+                    ))
+                    .child(control("source", Box::new(move || session.jump(749)))),
+            )
+            .child(super::notebook(session))
+    })
+}
+
+use nsh_engine::EngineConfig;
+use nsh_testing::Headless;
+
+fn start() -> Headless {
+    launch(Root::of::<LargeNotebook>())
+}
+
+fn launch(root: Root) -> Headless {
+    let mut config = EngineConfig::new(root.tokens(super::tokens()));
+    config.viewport = nsh_core::prelude::Size::new(px(980.0), px(780.0));
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    config.content_culling = true;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:cell-1").unwrap();
+    app
+}
+
+#[test]
+fn jump_recycles_rows_and_keeps_outputs_with_their_cells() {
+    let mut app = start();
+    assert_eq!(app.screen().count("id:cell-500").unwrap(), 0);
+    app.press("id:middle").unwrap();
+    app.wait_for("id:cell-500").unwrap();
+    assert_eq!(app.screen().count("id:output-500").unwrap(), 0);
+    app.press("id:long").unwrap();
+    app.wait_for("id:output-500").unwrap();
+    let height = |app: &Headless| {
+        let layout = app.screen().layout("id:output-500").unwrap().unwrap();
+        layout.bounds.size.height
+    };
+    let output_height = height(&app);
+    app.press("id:last").unwrap();
+    app.wait_for("id:cell-1000").unwrap();
+    app.press("id:middle").unwrap();
+    app.wait_for("id:output-500").unwrap();
+    assert_eq!(height(&app), output_height);
+    app.press("id:cell-actions").unwrap();
+    app.choose_menu_item("Clear cell output").unwrap();
+    app.wait_for_gone("id:output-500", Duration::from_secs(1))
+        .unwrap();
+}
+
+#[test]
+fn edits_survive_recycling_and_history_stays_local() {
+    let mut app = start();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "unique_marker").unwrap();
+    app.press_key("escape").unwrap();
+    app.press_key("down").unwrap();
+    app.wait_for_gone("id:editor", Duration::from_secs(1))
+        .unwrap();
+    app.press_key("mod+z").unwrap();
+    app.press("id:last").unwrap();
+    app.wait_for("id:cell-1000").unwrap();
+    app.press("id:first").unwrap();
+    app.wait_for("id:cell-1").unwrap();
+    // The previous diagnostic may still quote the identifier until the next check.
+    let edited = "text:unique_markerimport math";
+    app.wait_for(edited).unwrap();
+    app.press_key("mod+z").unwrap();
+    app.wait_for("text:unique_markeimport math").unwrap();
+    app.press_key("mod+shift+z").unwrap();
+    app.wait_for(edited).unwrap();
+}
+
+#[test]
+fn output_growth_above_the_viewport_preserves_the_anchor() {
+    let mut app = start();
+    app.scroll("id:notebook", px(360.0)).unwrap();
+    let top = |app: &Headless, selector| {
+        let layout = app.screen().layout(selector).unwrap().unwrap();
+        layout.bounds.origin.y.0
+    };
+    assert!(top(&app, "id:cell-1") < 0.0);
+    let before = top(&app, "id:cell-6");
+    assert!((56.0..744.0).contains(&before));
+    app.press("id:short").unwrap();
+    app.wait_for("id:output-1").unwrap();
+    assert!((top(&app, "id:cell-6") - before).abs() < 1.0);
+    app.press("id:long").unwrap();
+    assert!((top(&app, "id:cell-6") - before).abs() < 1.0);
+}
+
+#[test]
+fn composition_is_transient_until_commit_and_escape_returns_to_navigation() {
+    let mut app = start();
+    app.press_key("down").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    let reading = "\u{306b}\u{307b}\u{3093}";
+    let committed = "\u{65e5}\u{672c}";
+    app.compose("id:editor", reading).unwrap();
+    app.compose("id:editor", committed).unwrap();
+    app.type_text("id:editor", committed).unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:editor", Duration::from_secs(1))
+        .unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.starts_with(&format!("{committed}# Reconstruct")))
+    );
+    app.press_key("mod+z").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .all(|s| !s.contains(reading) && !s.contains(committed))
+    );
+    app.press_key("up").unwrap();
+    assert!(app.shows("Cell 1 of 1000"));
+}
+
+#[test]
+fn composing_input_suppresses_notebook_shortcuts() {
+    let mut app = start();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.compose("id:editor", "\u{306b}").unwrap();
+    app.press_key("shift+enter").unwrap();
+    assert!(app.shows("Cell 1 of 1000"));
+    assert_eq!(app.screen().count("id:editor").unwrap(), 1);
+}
+
+#[test]
+fn caret_survives_a_round_trip_to_the_last_cell() {
+    let mut app = start();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "before").unwrap();
+    app.press("id:last").unwrap();
+    app.wait_for("id:cell-1000").unwrap();
+    app.press("id:first").unwrap();
+    app.wait_for("id:cell-1").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "after").unwrap();
+    app.press_key("escape").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.starts_with("beforeafterimport"))
+    );
+}
+
+#[test]
+fn code_preview_highlights_keywords_without_mounting_an_editor() {
+    let mut app = start();
+    app.wait_until("Python syntax colors", Duration::from_secs(5), |screen| {
+        let Ok(keyword) = screen.span_style("text:import") else {
+            return false;
+        };
+        let Ok(name) = screen.span_style("text:math") else {
+            return false;
+        };
+        keyword.color != name.color
+    })
+    .unwrap();
+    assert_eq!(app.screen().count("id:editor").unwrap(), 0);
+    let height = |app: &Headless| {
+        app.screen()
+            .layout("id:cell-1")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .height
+    };
+    let preview = height(&app);
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    assert_eq!(height(&app), preview);
+}
+
+#[test]
+fn linux_file_popup_and_windows_menu_shortcut_save_the_document() {
+    use nsh_core::platform::Os;
+    let dir = tempfile::tempdir().unwrap();
+    for os in [Os::Linux, Os::Windows] {
+        let mut config = EngineConfig::new(Root::of::<super::App>().tokens(super::tokens()));
+        config.environment.os = os;
+        config.viewport = Size::new(px(760.0), px(420.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:cell-1").unwrap();
+        assert_eq!(app.screen().count("id:save").unwrap(), 0);
+        let path = dir.path().join(format!("{os:?}.ipynb"));
+        app.on_save_dialog(Some(path.clone())).unwrap();
+        if os == Os::Linux {
+            app.press("id:file").unwrap();
+            app.choose_menu_item("Save As…").unwrap();
+        } else {
+            assert_eq!(app.screen().count("id:file").unwrap(), 0);
+            app.press_key("ctrl+shift+s").unwrap();
+        }
+        app.wait_for(&format!("text:{os:?}.ipynb")).unwrap();
+        assert_eq!(Document::open(&path).unwrap().cells.len(), 1);
+    }
+}
+
+#[test]
+fn linux_tools_popup_has_one_footer_control() {
+    let mut config = EngineConfig::new(Root::of::<super::App>().tokens(super::tokens()));
+    config.environment.os = nsh_core::platform::Os::Linux;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:tools").unwrap();
+    assert_eq!(app.screen().count("id:project-tools").unwrap(), 0);
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Off").unwrap();
+    app.wait_for("text:Python tools off").unwrap();
+}
+
+#[test]
+fn edit_save_reopen_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.ipynb");
+    let mut app = launch(Root::of::<super::App>());
+    app.press("id:insert").unwrap();
+    app.choose_menu_item("Markdown").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "# Observations").unwrap();
+    app.press_key("shift+enter").unwrap();
+    app.wait_for("id:cell-3").unwrap();
+    app.type_text("id:editor", "print(42)").unwrap();
+    app.press_key("escape").unwrap();
+    app.on_save_dialog(Some(path.clone())).unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:notes.ipynb").unwrap();
+    let doc = Document::open(&path).unwrap();
+    assert_eq!(doc.cells[1].kind, Kind::Markdown);
+    assert_eq!(doc.cells[1].source(), "# Observations");
+    assert_eq!(doc.cells[2].source(), "print(42)");
+    app.press_key("mod+n").unwrap();
+    app.wait_for("text:Untitled.ipynb").unwrap();
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:print(42)").unwrap();
+    app.press("id:cell-actions").unwrap();
+    app.choose_menu_item("Delete cell").unwrap();
+    assert!(app.shows("Cell 1 of 2"));
+    app.press_key("mod+n").unwrap();
+    assert!(app.shows("Cell 1 of 2"));
+}
+
+#[cfg(unix)]
+fn prepare_python_notebook(doc: Document) -> (Headless, tempfile::TempDir) {
+    use nsh_testing::DialogAnswer;
+    use std::{fs, os::unix::fs::symlink};
+    let python = std::env::var_os("MARIUS_TEST_PYTHON").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let env = tmp.path().join(".venv/bin");
+    let root = std::path::Path::new(&python)
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if root.join("pyvenv.cfg").is_file() {
+        symlink(root, tmp.path().join(".venv")).unwrap();
+    } else {
+        fs::create_dir_all(&env).unwrap();
+        symlink(&python, env.join("python")).unwrap();
+    }
+    let path = tmp.path().join("analysis.ipynb");
+    doc.save(path.clone()).unwrap();
+
+    let mut app = launch(Root::of::<super::App>());
+    app.on_dialog(|dialog| match dialog.title.as_deref() {
+        Some("Run Python on this computer?") => DialogAnswer::Press("Run".into()),
+        Some("Restart Python?") => DialogAnswer::Press("Restart".into()),
+        _ => panic!("unexpected dialog: {dialog:?}"),
+    });
+    app.on_open_dialog(vec![path]).unwrap();
+    (app, tmp)
+}
+
+#[cfg(unix)]
+fn open_python_notebook(doc: Document) -> (Headless, tempfile::TempDir) {
+    let (mut app, tmp) = prepare_python_notebook(doc);
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:analysis.ipynb").unwrap();
+    app.wait_for("text:Python · .venv").unwrap();
+    (app, tmp)
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
+fn restart_confirms_and_uses_the_save_as_directory() {
+    use nsh_testing::DialogAnswer;
+    let mut doc = Document::blank();
+    doc.cells[0].edit("import os; print(os.path.basename(os.getcwd()))");
+    let (mut app, tmp) = open_python_notebook(doc);
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    let dir = tmp.path().join("new-working-directory");
+    std::fs::create_dir(&dir).unwrap();
+    app.on_save_dialog(Some(dir.join("copy.ipynb"))).unwrap();
+    app.press_key("mod+shift+s").unwrap();
+    app.wait_for("text:copy.ipynb").unwrap();
+    app.answer_dialogs_myself();
+    app.press("id:restart").unwrap();
+    let description = app.pending_dialog().unwrap().message.as_deref().unwrap();
+    assert!(
+        description.contains(&dir.canonicalize().unwrap().display().to_string()),
+        "{description}"
+    );
+    assert!(description.contains(".venv/bin/python"), "{description}");
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+    assert!(app.shows("Idle"));
+    app.press("id:restart").unwrap();
+    app.answer_dialog(DialogAnswer::Press("Restart".into()))
+        .unwrap();
+    app.wait_for_gone("id:completed-1", Duration::from_secs(3))
+        .unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.trim() == "new-working-directory")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
+fn display_updates_replace_all_live_outputs_and_save_without_transient_ids() {
+    let mut doc = Document::blank();
+    doc.cells[0].edit("from IPython.display import display\nh = display('before', display_id='shared')\nh.update('after')");
+    doc.cells.push(Cell::new(
+        CellId(2),
+        "h.display('another')\nh.update('final')".into(),
+        Kind::Code,
+    ));
+    doc.cells.push(Cell::new(
+        CellId(3),
+        "from IPython.display import update_display\nupdate_display('new' if 'h' in globals() else 'stale', display_id='shared')".into(),
+        Kind::Code,
+    ));
+    let (mut app, tmp) = open_python_notebook(doc);
+    app.press_key("shift+enter").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    assert!(app.shows("'after'"));
+    app.press_key("shift+enter").unwrap();
+    app.wait_for("id:completed-2").unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:analysis.ipynb").unwrap();
+    let saved = Document::open(&tmp.path().join("analysis.ipynb")).unwrap();
+    for cell in &saved.cells[..2] {
+        assert_eq!(cell.outputs.len(), 1);
+        assert_eq!(cell.outputs[0].0["data"]["text/plain"], "'final'");
+        assert!(cell.outputs[0].0.get("transient").is_none());
+    }
+    app.press_key("up").unwrap();
+    app.press("id:cell-actions").unwrap();
+    app.choose_menu_item("Clear cell output").unwrap();
+    app.press_key("down").unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for("id:completed-3").unwrap();
+    assert!(app.shows("'new'"));
+    assert_eq!(app.screen().count("id:output-2").unwrap(), 0);
+    assert_eq!(app.screen().count("id:output-3").unwrap(), 0);
+    app.press("id:restart").unwrap();
+    app.wait_for_gone("id:completed-3", Duration::from_secs(3))
+        .unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:completed-3", Duration::from_secs(35))
+        .unwrap();
+    assert!(app.shows("'new'"));
+    assert!(!app.shows("'stale'"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
+fn execution_feedback_follows_the_cell_and_hides_on_edit_or_clear() {
+    let (mut app, _tmp) = open_python_notebook(Document::blank());
+    app.press_key("enter").unwrap();
+    let label_x = |app: &Headless| {
+        app.screen()
+            .layout("id:gutter-1")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .origin
+            .x
+    };
+    let before = label_x(&app);
+    app.type_text("id:editor", "42").unwrap();
+    app.press_key("shift+enter").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    assert_eq!(label_x(&app), before);
+    assert!(app.shows("Cell 2 of 2"));
+    app.press_key("escape").unwrap();
+    app.press_key("alt+up").unwrap();
+    app.wait_for("id:completed-1").unwrap();
+    app.press("id:restart").unwrap();
+    app.wait_for_gone("id:completed-1", Duration::from_secs(3))
+        .unwrap();
+    app.wait_for("id:output-1").unwrap();
+    assert!(app.shows("[1]"));
+    app.press("id:source-1").unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    app.press_key("mod+a").unwrap();
+    app.type_text("id:editor", "1 / 0").unwrap();
+    assert_eq!(app.screen().count("id:completed-1").unwrap(), 0);
+    app.press("id:run").unwrap();
+    app.wait_for("id:error-1").unwrap();
+    assert_eq!(label_x(&app), before);
+    app.press_key("mod+a").unwrap();
+    app.type_text(
+        "id:editor",
+        "import time; print(\"working\", flush=True); time.sleep(15)",
+    )
+    .unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for("id:running-1").unwrap();
+    app.wait_for("text:working").unwrap();
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("ZeroDivisionError"))
+    );
+    app.press("id:interrupt").unwrap();
+    app.wait_for("id:interrupted-1").unwrap();
+    assert_eq!(label_x(&app), before);
+    app.press("id:cell-actions").unwrap();
+    app.choose_menu_item("Clear cell output").unwrap();
+    assert_eq!(app.screen().count("id:interrupted-1").unwrap(), 0);
+    assert_eq!(app.screen().count("id:output-1").unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel, matplotlib and nbformat"]
+fn run_save_and_validate_with_python() {
+    use std::process::Command;
+    let python = std::env::var_os("MARIUS_TEST_PYTHON").unwrap();
+    let mut doc = Document::blank();
+    doc.cells[0].edit("x = 21\nprint('ready')");
+    doc.cells
+        .push(Cell::new(CellId(2), "2 * x".into(), Kind::Code));
+    doc.cells.push(Cell::new(
+        CellId(3),
+        "%matplotlib inline\nimport matplotlib.pyplot as plt\nplt.plot([1, 2])\nplt.show()".into(),
+        Kind::Code,
+    ));
+    let (mut app, tmp) = open_python_notebook(doc);
+    let path = tmp.path().join("analysis.ipynb");
+    app.press_key("shift+enter").unwrap();
+    app.wait_for_within("id:output-1", Duration::from_secs(35))
+        .unwrap();
+    app.press_key("shift+enter").unwrap();
+    app.wait_for("text:42").unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:output-3", Duration::from_secs(35))
+        .unwrap();
+    app.wait_for_within("text:Idle", Duration::from_secs(35))
+        .unwrap();
+    app.wait_for("id:view-image").unwrap();
+    let figure = app
+        .screen()
+        .layout("id:view-image")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    assert!(figure.size.height > px(320.0), "{figure:?}");
+    for id in 1..=3 {
+        app.wait_for(&format!("id:completed-{id}")).unwrap();
+    }
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:analysis.ipynb").unwrap();
+    let saved = Document::open(&path).unwrap();
+    assert!(
+        saved.cells[2]
+            .outputs
+            .iter()
+            .any(|output| matches!(output.display(), marius::notebook::Display::Image(_)))
+    );
+    let validation = r#"
+import nbformat, sys
+n = nbformat.read(sys.argv[1], as_version=4)
+nbformat.validate(n)
+assert n.cells[1].outputs[0].data["text/plain"] == "42"
+"#;
+    assert!(
+        Command::new(python)
+            .args(["-I", "-c", validation])
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    app.press("id:add-code").unwrap();
+    app.type_text(
+        "id:editor",
+        "import time; print('old', flush=True); time.sleep(8); print('late')",
+    )
+    .unwrap();
+    app.press_key("shift+enter").unwrap();
+    app.wait_for("id:output-4").unwrap();
+    app.wait_for("id:running-4").unwrap();
+    app.type_text("id:editor", "print('queued')").unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for("id:queued-5").unwrap();
+    app.wait_for("text:Running · 1 queued").unwrap();
+    app.press("id:restart").unwrap();
+    app.wait_for_within("text:Idle", Duration::from_secs(35))
+        .unwrap();
+    assert_eq!(app.screen().count("id:queued-5").unwrap(), 0);
+    assert_eq!(app.screen().count("id:running-4").unwrap(), 0);
+    app.press_key("mod+a").unwrap();
+    app.type_text("id:editor", "print('x' in globals())")
+        .unwrap();
+    app.press("id:run").unwrap();
+    app.wait_for("id:output-5").unwrap();
+    assert!(app.screen().texts().iter().any(|s| s.trim() == "False"));
+    assert!(!app.screen().texts().iter().any(|s| s.trim() == "late"));
+}
+
+#[test]
+fn palette_filters_and_restores_the_active_editor() {
+    let mut app = launch(Root::of::<super::App>());
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "hello").unwrap();
+    app.press_key("mod+shift+p").unwrap();
+    app.wait_for("id:palette").unwrap();
+    for key in ["d", "a", "r", "k"] {
+        app.press_key(key).unwrap();
+    }
+    app.press_key("enter").unwrap();
+    app.wait_for_gone("id:palette", Duration::from_secs(1))
+        .unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("id:source-1").unwrap();
+    assert!(app.screen().texts().iter().any(|t| t.contains("hello")));
+    app.press("id:commands").unwrap();
+    app.wait_for("id:palette").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:palette", Duration::from_secs(1))
+        .unwrap();
+}
+
+#[component]
+fn TableWindow() -> impl IntoElement {
+    desktop::window().id("main").content(|| {
+        super::table::render(std::sync::Arc::new(marius::notebook::Table {
+            original_shape: None,
+            columns: vec!["Name".into(), "Count".into()],
+            rows: vec![
+                vec!["Saturn".into(), "10".into()],
+                vec!["Earth".into(), "2".into()],
+            ],
+        }))
+    })
+}
+
+#[test]
+fn table_filters_the_displayed_rows() {
+    let mut app = Headless::start(EngineConfig::new(Root::of::<TableWindow>())).unwrap();
+    app.wait_for("text:2 / 2 rows").unwrap();
+    app.press("id:sort-1").unwrap();
+    app.wait_for("text:Count ↑").unwrap();
+    app.type_text("id:filter", "sat").unwrap();
+    app.wait_for("text:1 / 2 rows").unwrap();
+    assert!(app.shows("Saturn"));
+    assert!(!app.shows("Earth"));
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON pointing into a virtual environment with ty and Ruff"]
+fn tools_default_on_formatting_is_undoable_and_completion_uses_prior_cells() {
+    let python = std::path::PathBuf::from(std::env::var_os("MARIUS_TEST_PYTHON").unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        python.parent().unwrap().parent().unwrap(),
+        tmp.path().join(".venv"),
+    )
+    .unwrap();
+    let mut doc = Document::blank();
+    doc.cells[0].edit("x=  1");
+    let path = tmp.path().join("tools.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:Python · .venv").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    app.press_key("mod+shift+f").unwrap();
+    app.wait_for("text:x = 1").unwrap();
+    app.press_key("mod+z").unwrap();
+    app.wait_for("text:x=  1").unwrap();
+    app.press("id:add-code").unwrap();
+    app.type_text("id:editor", "x.bit_l").unwrap();
+    app.press_key("ctrl+space").unwrap();
+    app.wait_for("text:bit_length").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("text:bit_length", Duration::from_secs(1))
+        .unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("ctrl+space").unwrap();
+    app.wait_for("text:bit_length").unwrap();
+    app.press_key("tab").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("text:x.bit_length").unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Off").unwrap();
+    app.wait_for("text:Python tools off").unwrap();
+}
+
+#[test]
+#[ignore = "requires staged Marius editor tools"]
+fn notebook_checks_offscreen_cells_and_uses_project_ruff_on_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("ruff.toml"), "[lint]\nselect = ['T201']\n").unwrap();
+    let path = tmp.path().join("many.ipynb");
+    let mut doc = Document::blank();
+    doc.cells = (1..=80)
+        .map(|id| {
+            let (kind, source) = match id {
+                1 => (Kind::Code, "x: int = 'abc'\nprint(x)"),
+                2 => (Kind::Markdown, "print(markdown)"),
+                3 => (Kind::Raw, "print(raw)"),
+                80 => (Kind::Code, "y: str = x"),
+                _ => (Kind::Code, "# more"),
+            };
+            Cell::new(CellId(id), source.into(), kind)
+        })
+        .collect();
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    assert!(!app.shows("Use defaults"));
+    app.wait_for("text:2 errors · 1 warning").unwrap();
+    app.wait_for("id:issues-1").unwrap();
+    assert_eq!(app.screen().count("id:editor").unwrap(), 0);
+    assert_eq!(app.screen().count("id:cell-80").unwrap(), 0);
+    app.press("text:Details").unwrap();
+    app.wait_for("text:Warning   Ln 2, Col 1   Ruff").unwrap();
+    app.press("id:diagnostics").unwrap();
+    app.wait_for("id:diagnostic-list").unwrap();
+    app.wait_for("id:diagnostic-1-0").unwrap();
+    app.wait_for("id:diagnostic-1-1").unwrap();
+    app.wait_for("id:diagnostic-80-0").unwrap();
+    assert!(app.shows("Warning    Cell 1    Ln 2, Col 1    Ruff"));
+    app.press("id:diagnostic-80-0").unwrap();
+    app.wait_for("id:issues-80").unwrap();
+    app.wait_for("text:Cell 80 of 80").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press("id:diagnostics").unwrap();
+    app.wait_for("id:diagnostic-list").unwrap();
+    for key in ["r", "u", "f", "f"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for_gone("id:diagnostic-80-0", Duration::from_secs(1))
+        .unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:issues-1").unwrap();
+    app.wait_for("text:Edit   ·   Ln 2, Col 1").unwrap();
+    app.press_key("mod+a").unwrap();
+    app.type_text("id:editor", "x = 'valid'").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:diagnostics", Duration::from_secs(5))
+        .unwrap();
+    app.press_key("enter").unwrap();
+    app.press_key("mod+a").unwrap();
+    app.type_text("id:editor", "x = 1").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("id:diagnostics").unwrap();
+    app.press("id:diagnostics").unwrap();
+    app.wait_for("id:diagnostic-80-0").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:diagnostic-list", Duration::from_secs(1))
+        .unwrap();
+    app.wait_for("text:Cell 1 of 80").unwrap();
+    app.press("id:diagnostics").unwrap();
+    app.press("id:diagnostic-80-0").unwrap();
+    app.wait_for("id:issues-80").unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Off").unwrap();
+    app.wait_for_gone("id:issues-80", Duration::from_secs(1))
+        .unwrap();
+    app.wait_for_gone("id:diagnostics", Duration::from_secs(1))
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires staged Marius editor tools"]
+fn tool_errors_are_separate_from_cell_diagnostics_and_can_be_retried() {
+    use nsh_testing::DialogAnswer;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("ruff.toml");
+    let pyproject = tmp.path().join("pyproject.toml");
+    std::fs::write(&pyproject, "[tool.ruff\n").unwrap();
+    std::fs::write(&config, "bad-option = true\n").unwrap();
+    let path = tmp.path().join("retry.ipynb");
+    let mut doc = Document::blank();
+    doc.cells = vec![Cell::new(
+        CellId(1),
+        "x: int = 'abc'\nprint(x)".into(),
+        Kind::Code,
+    )];
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:ty + Ruff ⚠").unwrap();
+    app.on_dialog(|dialog| {
+        assert!(
+            dialog
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("pyproject.toml")
+        );
+        DialogAnswer::Press("OK".into())
+    });
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Show tool errors…").unwrap();
+    std::fs::write(&pyproject, "[project]\nname = 'example'\n").unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Retry setup").unwrap();
+    app.wait_for_gone("text:ty + Ruff ⚠", Duration::from_secs(1))
+        .unwrap();
+    app.wait_for("text:ty + Ruff ⚠").unwrap();
+    app.wait_for("id:diagnostics").unwrap();
+    app.press("id:diagnostics").unwrap();
+    app.wait_for("id:diagnostic-1-0").unwrap();
+    assert_eq!(app.screen().count("id:diagnostic-1-1").unwrap(), 0);
+    app.press_key("escape").unwrap();
+    app.on_dialog(|dialog| {
+        assert_eq!(dialog.title.as_deref(), Some("Python tool errors"));
+        let detail = dialog.message.as_deref().unwrap();
+        assert!(detail.contains("Ruff"));
+        assert!(detail.contains("bad-option"));
+        DialogAnswer::Press("OK".into())
+    });
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Show tool errors…").unwrap();
+    std::fs::write(config, "[lint]\nselect = ['T201']\n").unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Retry setup").unwrap();
+    app.wait_for("text:1 error · 1 warning").unwrap();
+    app.wait_for_gone("text:ty + Ruff ⚠", Duration::from_secs(1))
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires staged Marius editor tools"]
+fn project_detection_keeps_the_bundled_tools_until_approved() {
+    use nsh_testing::DialogAnswer;
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join(".venv/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(tmp.path().join(".venv/pyvenv.cfg"), "version = 3.12.0\n").unwrap();
+    std::fs::write(tmp.path().join("pyrightconfig.json"), "{}").unwrap();
+    for name in ["ty", "ruff", "python", "pyright-langserver"] {
+        let path = bin.join(name);
+        std::fs::write(
+            &path,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\necho 'missing server dependency' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = tmp.path().join("example.ipynb");
+    Document::blank().save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.answer_dialogs_myself();
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:example.ipynb").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    assert_eq!(
+        app.pending_dialog().and_then(|d| d.title.as_deref()),
+        Some("Use these Python tools?")
+    );
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "'demo'.upp").unwrap();
+    app.press_key("ctrl+space").unwrap();
+    app.wait_for("text:upper").unwrap();
+    app.press_key("escape").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:editor", Duration::from_secs(1))
+        .unwrap();
+    assert!(!bin.join("invoked").exists());
+    app.on_dialog(|_| DialogAnswer::Press("Cancel".into()));
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Project · Pyright + Ruff").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    assert!(!bin.join("invoked").exists());
+    app.on_dialog(|dialog| {
+        assert_eq!(dialog.title.as_deref(), Some("Use these Python tools?"));
+        DialogAnswer::Press("Use once".into())
+    });
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Project · Pyright + Ruff").unwrap();
+    app.wait_for("text:Pyright + Ruff ⚠").unwrap();
+    assert_eq!(app.screen().count("id:project-tools").unwrap(), 0);
+    assert!(!app.shows("Use defaults"));
+    app.on_dialog(|dialog| {
+        assert_eq!(dialog.title.as_deref(), Some("Python tool errors"));
+        let detail = dialog.message.as_deref().unwrap();
+        assert!(detail.contains("Pyright"));
+        assert!(detail.contains("pyright-langserver"));
+        assert!(detail.contains("missing server dependency"));
+        DialogAnswer::Press("OK".into())
+    });
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Show tool errors…").unwrap();
+
+    // Keep the notebook open across a project settings change. No launch
+    // may reuse the old consent, even for an already selected project.
+    std::fs::remove_file(bin.join("invoked")).unwrap();
+    std::fs::write(
+        tmp.path().join("pyrightconfig.json"),
+        r#"{"typeCheckingMode":"basic"}"#,
+    )
+    .unwrap();
+    app.answer_dialogs_myself();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "x").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    assert_eq!(
+        app.pending_dialog().and_then(|d| d.title.as_deref()),
+        Some("Use these Python tools?")
+    );
+    assert!(!bin.join("invoked").exists());
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Default · ty + Ruff").unwrap();
+    app.on_save_dialog(Some(tmp.path().join("renamed.ipynb")))
+        .unwrap();
+    app.press_key("mod+shift+s").unwrap();
+    app.wait_for("text:renamed.ipynb").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+    assert!(app.pending_dialog().is_none());
+    app.wait_for("text:ty + Ruff").unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Off").unwrap();
+    app.wait_for("text:Python tools off").unwrap();
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Default · ty + Ruff").unwrap();
+    app.wait_for("text:ty + Ruff").unwrap();
+}
+
+#[test]
+fn connection_panel_accepts_input_without_editing_the_cell() {
+    let mut app = launch(Root::of::<super::App>());
+    app.press_key("mod+shift+p").unwrap();
+    app.wait_for("id:palette").unwrap();
+    for letter in ["j", "u", "p", "y", "t", "e", "r"] {
+        app.press_key(letter).unwrap();
+    }
+    app.press_key("enter").unwrap();
+    app.wait_for("id:server-url").unwrap();
+    app.type_text("id:server-url", "http://example.org")
+        .unwrap();
+    app.type_text("id:server-token", "test-only").unwrap();
+    app.press("id:fetch-kernels").unwrap();
+    app.wait_for("text:Use HTTPS or a loopback HTTP address.")
+        .unwrap();
+    app.press("id:close-panel").unwrap();
+    app.wait_for("text:Untitled.ipynb").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipywidgets"]
+fn native_widget_interaction_and_retirement() {
+    use nsh_testing::DialogAnswer;
+    let python = std::path::PathBuf::from(std::env::var_os("MARIUS_TEST_PYTHON").unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        python.parent().unwrap().parent().unwrap(),
+        tmp.path().join(".venv"),
+    )
+    .unwrap();
+    let path = tmp.path().join("widgets.ipynb");
+    let mut doc = Document::blank();
+    doc.cells[0].edit(
+        r#"import ipywidgets as w
+check=w.Checkbox(description="Check me")
+label=w.Label(value="unchanged")
+out = w.Output()
+with out:
+    handle = display('waiting', display_id=True)
+def changed(e):
+    label.value = 'updated'
+    handle.update('callback')
+check.observe(changed, names='value')
+display(w.VBox([check,label,out]))"#,
+    );
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:Python · .venv").unwrap();
+    app.on_dialog(|dialog| match dialog.title.as_deref() {
+        Some("Run Python on this computer?") => DialogAnswer::Press("Run".into()),
+        Some("Restart Python?") => DialogAnswer::Press("Restart".into()),
+        _ => panic!("{dialog:?}"),
+    });
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:widget-checkbox", Duration::from_secs(40))
+        .unwrap();
+    app.wait_for("text:unchanged").unwrap();
+    app.wait_for("text:'waiting'").unwrap();
+    app.wait_for("text:Idle").unwrap();
+    app.press("id:widget-checkbox").unwrap();
+    app.wait_for("text:updated").unwrap();
+    app.wait_for("text:'callback'").unwrap();
+    assert!(!app.shows("'waiting'"));
+    app.press("id:restart").unwrap();
+    app.wait_for_gone("id:widget-checkbox", Duration::from_secs(3))
+        .unwrap();
+    app.wait_for_within("text:Idle", Duration::from_secs(35))
+        .unwrap();
+}
+
+#[test]
+fn non_python_notebooks_do_not_default_to_python() {
+    let mut doc = Document::blank();
+    std::sync::Arc::make_mut(&mut doc.fields).insert(
+        "metadata".into(),
+        json!({"kernelspec":{"name":"missing-julia","display_name":"Julia","language":"julia"}}),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("julia.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:julia.ipynb").unwrap();
+    app.wait_for("text:Choose kernel").unwrap();
+}
+
+#[test]
+fn paging_outputs_limits_visible_records_without_changing_the_file() {
+    let mut doc = Document::blank();
+    doc.cells[0].outputs = (0..50)
+        .map(|i| {
+            Output::new(json!({
+                "output_type": "display_data", "metadata": {},
+                "data": {"text/plain": format!("Result {i}")}
+            }))
+        })
+        .collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("paging.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path.clone()]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:Result 49").unwrap();
+    assert!(!app.shows("Result 47"));
+    app.press("id:earlier-results").unwrap();
+    app.wait_for("text:Result 24").unwrap();
+    app.wait_for("text:Result 47").unwrap();
+    assert!(!app.shows("Result 49"));
+    app.press("id:earlier-results").unwrap();
+    app.wait_for("text:Result 0").unwrap();
+    app.press("id:later-results").unwrap();
+    app.wait_for("text:Result 24").unwrap();
+    app.press("id:latest-results").unwrap();
+    app.wait_for("text:Result 49").unwrap();
+    app.press("id:add-code").unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:paging.ipynb").unwrap();
+    let saved = Document::open(&path).unwrap();
+    assert_eq!(saved.cells.len(), 2);
+    assert_eq!(saved.cells[0].outputs.len(), 50);
+}
+
+#[test]
+fn cancelling_document_replacement_keeps_edits_and_allows_saving() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("retained.ipynb");
+    let mut app = launch(Root::of::<super::App>());
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "keep_this_edit").unwrap();
+    app.press_key("escape").unwrap();
+    app.on_dialog(|dialog| {
+        assert_eq!(dialog.title.as_deref(), Some("Leave this notebook?"));
+        nsh_testing::DialogAnswer::Press("Cancel".into())
+    });
+    app.press_key("mod+n").unwrap();
+    app.wait_for("text:keep_this_edit").unwrap();
+    app.on_save_dialog(Some(path.clone())).unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:retained.ipynb").unwrap();
+    let saved = Document::open(&path).unwrap();
+    assert_eq!(saved.cells[0].source(), "keep_this_edit");
+}
+
+#[test]
+fn invalid_images_fall_back_to_text_after_background_validation() {
+    let mut doc = Document::blank();
+    doc.cells[0].outputs.push(Output::new(json!({
+        "output_type": "display_data", "metadata": {},
+        "data": {"image/png":"invalid!", "text/plain":"Figure description"}
+    })));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("image.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:Figure description").unwrap();
+}
+
+#[test]
+fn long_output_recycles_blocks_on_the_notebook_scroll_axis() {
+    let mut app = start();
+    app.press("id:stream").unwrap();
+    app.wait_for("id:output-1").unwrap();
+    let mounted =
+        |app: &Headless, value: &str| app.screen().texts().iter().any(|s| s.contains(value));
+    assert!(mounted(&app, "record-000"));
+    assert!(!mounted(&app, "record-239"));
+    app.press("id:halfway").unwrap();
+    assert!(mounted(&app, "record-120"));
+    app.press("id:bottom").unwrap();
+    assert!(mounted(&app, "record-239"));
+    assert!(mounted(&app, "# Reconstruct"));
+    app.press("id:first").unwrap();
+    assert!(mounted(&app, "record-000"));
+    assert!(!mounted(&app, "record-239"));
+}
+
+#[test]
+fn long_source_opens_as_one_editor_after_recycling() {
+    let mut app = start();
+    app.press("id:source").unwrap();
+    app.wait_for("id:source-750").unwrap();
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("record-239"))
+    );
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "x").unwrap();
+    app.press_key("escape").unwrap();
+    app.press("id:first").unwrap();
+    app.press("id:source").unwrap();
+    let edited = |app: &Headless| {
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.starts_with("xrecord-000"))
+    };
+    assert!(edited(&app));
+    app.press_key("mod+z").unwrap();
+    assert!(!edited(&app));
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.starts_with("record-000"))
+    );
+}
+
+#[test]
+fn toolbar_controls_stay_put_across_cell_types_at_minimum_width() {
+    let mut app = launch(Root::of::<super::App>());
+    app.set_viewport(Size::new(px(760.0), px(420.0))).unwrap();
+    let positions = |app: &Headless| {
+        [
+            "add-code",
+            "insert",
+            "kind",
+            "cell-actions",
+            "run",
+            "interrupt",
+            "restart",
+            "commands",
+        ]
+        .map(|id| {
+            app.screen()
+                .layout(&format!("id:{id}"))
+                .unwrap()
+                .unwrap()
+                .bounds
+        })
+    };
+    let before = positions(&app);
+    assert!(before[0].origin.x > px(150.0));
+    assert!(before[7].origin.x + before[7].size.width <= px(760.0));
+    for kind in ["Markdown", "Raw", "Code"] {
+        app.press("id:insert").unwrap();
+        app.choose_menu_item(kind).unwrap();
+        app.wait_for("id:editor").unwrap();
+        assert!(app.shows(kind));
+        assert_eq!(positions(&app), before);
+        app.press_key("escape").unwrap();
+        assert_eq!(positions(&app), before);
+    }
+    app.press("id:kind").unwrap();
+    app.choose_menu_item("Markdown").unwrap();
+    app.wait_for("text:Write Markdown…").unwrap();
+    assert_eq!(positions(&app), before);
+}
+
+#[test]
+fn command_text_and_keyboard_highlight_follow_both_appearances() {
+    use super::theme;
+    use nsh_core::platform::ColorScheme;
+    for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+        let mut config = EngineConfig::new(Root::of::<super::App>().tokens(super::tokens()));
+        config.viewport = Size::new(px(760.0), px(420.0));
+        config.environment.color_scheme = scheme;
+        let mut app = Headless::start(config).unwrap();
+        let color = |role: AdaptiveColor| {
+            if scheme == ColorScheme::Dark {
+                role.dark
+            } else {
+                role.light
+            }
+        };
+        app.wait_for("id:commands").unwrap();
+        app.press("id:commands").unwrap();
+        app.wait_for("text:Run cell").unwrap();
+        let center = |selector| {
+            let bounds = app.screen().layout(selector).unwrap().unwrap().bounds;
+            bounds.origin.y.0 + bounds.size.height.0 / 2.0
+        };
+        for selector in ["id:command-label-run", "id:command-keys-run"] {
+            let offset = center(selector) - center("role:option[Run cell]");
+            assert!(offset.abs() <= 1.0, "{selector} offset {offset}");
+        }
+        let background = |app: &Headless, selector| {
+            app.screen()
+                .view_style(selector)
+                .unwrap()
+                .unwrap()
+                .background_color
+        };
+        let foreground =
+            |app: &Headless, selector| app.screen().span_style(selector).unwrap().color;
+        assert_eq!(
+            foreground(&app, "text:Run cell and advance"),
+            color(theme::TEXT).into()
+        );
+        assert_eq!(
+            foreground(&app, "text:Execution"),
+            color(theme::TEXT_SECONDARY).into()
+        );
+        assert_eq!(
+            background(&app, "id:command-panel"),
+            Some(u32::from(Rgba::from(color(theme::POPOVER))))
+        );
+        assert_eq!(
+            background(&app, "role:option[Run cell]"),
+            Some(u32::from(Rgba::from(color(theme::SELECTION))))
+        );
+        app.press_key("down").unwrap();
+        assert_eq!(
+            background(&app, "role:option[Run cell and advance]"),
+            Some(u32::from(Rgba::from(color(theme::SELECTION))))
+        );
+        let height = |app: &Headless| {
+            app.screen()
+                .layout("id:command-panel")
+                .unwrap()
+                .unwrap()
+                .bounds
+                .size
+                .height
+        };
+        let full = height(&app);
+        assert!(full > px(250.0) && full <= px(332.0), "{full:?}");
+        for key in ["t", "h", "e", "m", "e"] {
+            app.press_key(key).unwrap();
+        }
+        app.wait_for("text:Use system appearance").unwrap();
+        assert!(height(&app) < full);
+        app.press_key("z").unwrap();
+        app.wait_for("text:No matching commands").unwrap();
+        assert_eq!(
+            foreground(&app, "text:No matching commands"),
+            color(theme::TEXT_SECONDARY).into()
+        );
+    }
+}
+
+#[test]
+fn hover_insertion_preserves_layout_and_targets_the_gap_after_recycling() {
+    let mut app = start();
+    let opacity = |app: &Headless, selector| {
+        app.screen()
+            .view_style(selector)
+            .unwrap()
+            .unwrap()
+            .effective_opacity
+    };
+    let bounds = |app: &Headless, selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+    let before = bounds(&app, "id:cell-2");
+    assert_eq!(opacity(&app, "id:insert-after-1"), 0.0);
+    app.hover("id:insert-after-1").unwrap();
+    assert_eq!(opacity(&app, "id:insert-after-1"), 1.0);
+    assert_eq!(bounds(&app, "id:cell-2"), before);
+    app.hover("id:source-2").unwrap();
+    assert_eq!(opacity(&app, "id:insert-after-1"), 0.0);
+    app.press("id:middle").unwrap();
+    app.wait_for("id:insert-after-501").unwrap();
+    app.hover("id:insert-after-501").unwrap();
+    app.press("id:insert-after-501").unwrap();
+    app.choose_menu_item("Markdown").unwrap();
+    app.wait_for("id:editor").unwrap();
+    assert!(app.shows("Cell 502 of 1001"));
+    assert!(app.shows("Markdown"));
+    app.press_key("escape").unwrap();
+    app.press("id:first").unwrap();
+    app.wait_for("id:insert-after-0").unwrap();
+    app.hover("id:insert-after-0").unwrap();
+    app.press("id:insert-after-0").unwrap();
+    app.choose_menu_item("Raw").unwrap();
+    app.wait_for("id:editor").unwrap();
+    assert!(app.shows("Cell 1 of 1002"));
+    assert!(app.shows("Raw"));
+}
+
+#[test]
+fn blank_notebook_offers_open_until_editing_or_loading_a_file() {
+    let mut app = launch(Root::of::<super::App>());
+    app.wait_for("id:open-notebook").unwrap();
+    app.press("id:source-1").unwrap();
+    app.wait_for("id:editor").unwrap();
+    assert_eq!(app.screen().count("id:open-notebook").unwrap(), 0);
+    app.press_key("escape").unwrap();
+    app.wait_for("id:open-notebook").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("empty.ipynb");
+    Document::blank().save(path.clone()).unwrap();
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press("id:open-notebook").unwrap();
+    app.wait_for("text:empty.ipynb").unwrap();
+    assert_eq!(app.screen().count("id:open-notebook").unwrap(), 0);
+    app.press_key("mod+n").unwrap();
+    app.wait_for("id:open-notebook").unwrap();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "x").unwrap();
+    app.press_key("escape").unwrap();
+    assert_eq!(app.screen().count("id:open-notebook").unwrap(), 0);
+}
+
+#[test]
+fn folding_outputs_unmounts_content_and_follows_cell_identity() {
+    let mut app = start();
+    app.press("id:stream").unwrap();
+    app.wait_for("id:output-1").unwrap();
+    app.press("id:toggle-output-1").unwrap();
+    app.wait_for("text:Output hidden").unwrap();
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("record-000"))
+    );
+    app.press_key("alt+down").unwrap();
+    app.press("id:last").unwrap();
+    app.press("id:first").unwrap();
+    app.wait_for("text:Output hidden").unwrap();
+    app.press("id:toggle-output-1").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("record-000"))
+    );
+}
+
+#[test]
+fn inline_table_scrolls_and_expands_without_losing_the_column_or_the_output() {
+    let mut doc = Document::blank();
+    let fields = (0..30)
+        .map(|i| json!({"name":format!("col{i}")}))
+        .collect::<Vec<_>>();
+    let records = (0..2000)
+        .map(|i| json!({"col0":format!("row-{i}"), "col29":format!("last-{i}")}))
+        .collect::<Vec<_>>();
+    doc.cells[0].outputs.push(Output::new(
+        json!({"output_type":"display_data","metadata":{},
+        "data":{"application/vnd.dataresource+json":{"schema":{"fields":fields},"data":records},
+        "text/plain":"fallback text"}}),
+    ));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("frame.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("id:inline-table").unwrap();
+    app.press("id:cell-actions").unwrap();
+    app.choose_menu_item("Collapse output").unwrap();
+    app.wait_for("text:Output hidden").unwrap();
+    app.press_key("mod+shift+p").unwrap();
+    app.wait_for("id:palette").unwrap();
+    for key in ["s", "h", "o", "w"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for("text:Show output").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:inline-table").unwrap();
+    assert!(app.shows("row-7") && app.shows("col5"));
+    assert!(!app.shows("row-8") && !app.shows("col29") && !app.shows("fallback text"));
+    let bounds = |app: &Headless, selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+    let before = bounds(&app, "id:inline-table");
+    app.wait_for("id:table-right").unwrap();
+    app.wheel("id:inline-table", Point::new(px(4500.0), px(0.0)))
+        .unwrap();
+    app.wait_for("text:last-7").unwrap();
+    let heading = bounds(&app, "text:col29");
+    assert_eq!(heading.origin.x, bounds(&app, "text:last-7").origin.x);
+    app.press("id:table-more").unwrap();
+    app.wait_for("text:24 of 2000 rows  ×  30 columns").unwrap();
+    assert!(bounds(&app, "id:inline-table").size.height > before.size.height);
+    assert_eq!(bounds(&app, "text:col29").origin.x, heading.origin.x);
+    app.wheel("id:inline-table", Point::new(px(0.0), px(380.0)))
+        .unwrap();
+    app.wait_for("text:last-23").unwrap();
+    assert!(!app.shows("last-24"));
+    app.press("id:table-less").unwrap();
+    app.wait_for("text:8 of 2000 rows  ×  30 columns").unwrap();
+    assert_eq!(bounds(&app, "id:inline-table").size, before.size);
+    assert!(!app.shows("last-23"));
+    app.press("id:view-table").unwrap();
+    app.wait_for("text:2000 / 2000 rows").unwrap();
+}
+
+#[test]
+fn partial_dataframe_reports_shape_in_both_views() {
+    let mut doc = Document::blank();
+    let html = r#"<table class="dataframe"><thead><tr><th></th><th>A</th></tr></thead>
+        <tbody><tr><th>0</th><td>1</td></tr>
+        <tr><th>...</th><td>...</td></tr>
+        <tr><th>99</th><td>42</td></tr></tbody></table><p>100 rows × 1 columns</p>"#;
+    doc.cells[0].outputs.push(Output::new(json!({
+        "output_type":"display_data","metadata":{},"data":{"text/html":html}
+    })));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("partial.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    let notice = "text:Partial output · Original shape 100 × 1";
+    app.wait_for(notice).unwrap();
+    app.wait_for("text:2 rows  ×  2 columns").unwrap();
+    app.press("id:view-table").unwrap();
+    app.wait_for("text:2 / 2 rows").unwrap();
+    app.wait_for(notice).unwrap();
+}
+
+#[test]
+fn html_table_keeps_the_index_and_remembers_expansion_when_folded() {
+    check_html_index(None);
+    check_html_index(Some("Station"));
+}
+
+fn check_html_index(name: Option<&str>) {
+    let header = (1..=14)
+        .map(|n| format!("<th>Month-{n}</th>"))
+        .collect::<String>();
+    let rows = (1..=10)
+        .map(|n| format!("<tr><th>{n}</th>{}</tr>", "<td>42</td>".repeat(14)))
+        .collect::<String>();
+    let index_header = name
+        .map(|label| format!("<tr><th>{label}</th>{}</tr>", "<th></th>".repeat(14)))
+        .unwrap_or_default();
+    let markup = format!(
+        r#"<table class="dataframe"><thead><tr><th></th>{header}</tr>{index_header}</thead><tbody>{rows}</tbody></table>"#
+    );
+    let mut doc = Document::blank();
+    doc.cells[0].outputs.push(Output::new(
+        json!({"output_type":"display_data","metadata":{}, "data":{"text/html":[markup], "text/plain":"plain fallback"}}),
+    ));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("months.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("id:table-right").unwrap();
+    let x = |app: &Headless, selector| {
+        app.screen()
+            .layout(selector)
+            .unwrap()
+            .unwrap()
+            .bounds
+            .origin
+            .x
+    };
+    assert!(!app.shows("plain fallback"));
+    let label = if name.is_some() {
+        "text:Station"
+    } else {
+        "text:Index"
+    };
+    let index = x(&app, label);
+    let first = x(&app, "text:Month-1");
+    app.press("id:table-right").unwrap();
+    app.wait_for("text:Month-14").unwrap();
+    assert_eq!(x(&app, label), index);
+    assert!(x(&app, "text:Month-1") < first);
+    app.press("id:table-left").unwrap();
+    assert_eq!(x(&app, "text:Month-1"), first);
+    app.press("id:table-more").unwrap();
+    app.wait_for("text:10 rows  ×  15 columns").unwrap();
+    assert_eq!(app.screen().count("id:table-more").unwrap(), 0);
+    app.press("id:toggle-output-1").unwrap();
+    app.wait_for("text:Output hidden").unwrap();
+    app.press("id:show-output").unwrap();
+    app.wait_for("text:10 rows  ×  15 columns").unwrap();
+    app.press("id:table-less").unwrap();
+    app.wait_for("text:8 of 10 rows  ×  15 columns").unwrap();
+}
+
+#[test]
+fn image_outputs_open_in_a_separate_zoomable_window() {
+    let mut doc = Document::blank();
+    doc.cells[0].outputs.push(Output::new(json!({"output_type":"display_data","metadata":{},
+        "data":{"image/png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}})));
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("figure.ipynb");
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(Root::of::<super::App>());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("id:view-image").unwrap();
+    app.press("id:view-image").unwrap();
+    app.wait_for("id:image-viewport").unwrap();
+    app.press("id:zoom-in").unwrap();
+    app.press("id:zoom-fit").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:image-viewport", Duration::from_secs(1))
+        .unwrap();
+}
+
+#[test]
+#[ignore = "requires staged Marius editor tools"]
+fn notebook_analysis_timings() {
+    use std::time::Instant;
+    for size in [100, 1000, 5000] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("timing.ipynb");
+        let mut doc = Document::blank();
+        doc.cells = (1..=size)
+            .map(|i| Cell::new(CellId(i), format!("v{i} = {i}"), Kind::Code))
+            .collect();
+        doc.save(path.clone()).unwrap();
+        let mut app = launch(Root::of::<super::App>());
+        app.on_open_dialog(vec![path]).unwrap();
+        app.press_key("mod+o").unwrap();
+        app.wait_for("text:timing.ipynb").unwrap();
+        app.wait_for("text:ty + Ruff").unwrap();
+        app.press_key("enter").unwrap();
+        app.press_key("mod+a").unwrap();
+        let start = Instant::now();
+        app.type_text("id:editor", "x: int = 'bad'").unwrap();
+        let input = start.elapsed();
+        let analysis = Instant::now();
+        app.wait_for_within("id:issues-1", Duration::from_secs(30))
+            .unwrap();
+        let after_edit = analysis.elapsed();
+        assert!(!app.shows("ty + Ruff ⚠"));
+        drop(app);
+
+        // Measure a fresh open separately. An immediate edit can start
+        // completions before the first scheduled diagnostic pass.
+        let mut doc = Document::open(&tmp.path().join("timing.ipynb")).unwrap();
+        let path = tmp.path().join("cold.ipynb");
+        doc.cells.last_mut().unwrap().edit("last: str = v1");
+        doc.save(path.clone()).unwrap();
+        let mut app = launch(Root::of::<super::App>());
+        app.on_open_dialog(vec![path]).unwrap();
+        let open = Instant::now();
+        app.press_key("mod+o").unwrap();
+        app.wait_for_within("text:1 error", Duration::from_secs(30))
+            .unwrap();
+        let cold = open.elapsed();
+        assert!(!app.shows("ty + Ruff ⚠"));
+        eprintln!(
+            "{size} cells: headless edit {input:?}, diagnostics after edit {after_edit:?}, open to diagnostics {cold:?}"
+        );
+
+        // The last cell depends on the first, even when it is offscreen.
+        app.press("id:diagnostics").unwrap();
+        app.wait_for(&format!("id:diagnostic-{size}-0")).unwrap();
+        app.press_key("escape").unwrap();
+        app.press_key("enter").unwrap();
+        app.press_key("mod+a").unwrap();
+        app.type_text("id:editor", "v1 = 'valid'").unwrap();
+        app.wait_for_gone("id:diagnostics", Duration::from_secs(30))
+            .unwrap();
+        assert!(!app.shows("ty + Ruff ⚠"));
+    }
+}
