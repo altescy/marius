@@ -100,13 +100,16 @@ impl Menu {
         }
     }
 
+    fn dismiss(self) {
+        self.request.replace(None);
+        self.items.replace(vec![]);
+        self.hits.set(vec![]);
+    }
+
     fn close(self) {
-        if self.request.replace(None).is_some() {
-            self.items.replace(vec![]);
-            self.hits.set(vec![]);
-            if let Some(api) = self.handle.api::<EditorApi>() {
-                api.hide_completions();
-            }
+        self.dismiss();
+        if let Some(api) = self.handle.api::<EditorApi>() {
+            api.hide_completions();
         }
     }
 
@@ -120,14 +123,19 @@ impl Menu {
         let Some(sel) = api.selections().pop() else {
             return self.close();
         };
-        let start = api.offset_to_position(request.query_start);
-        let query = prefix(&api.value(), start, sel.head);
+        let source = api.value();
+        // Selection changes arrive before the next completion request. On a
+        // new dot, NSH may already have started the next member session.
+        let Some(start) = query_start(&api, &request, &source) else {
+            return self.dismiss();
+        };
+        let query = prefix(&source, start, sel.head);
         let Some(query) = query.filter(|q| {
             sel.anchor == sel.head
                 && (!q.is_empty() || request.trigger != EditorCompletionTrigger::Typing)
                 && q.chars().all(|c| c.is_alphanumeric() || c == '_')
         }) else {
-            return self.close();
+            return self.dismiss();
         };
         // A server response for an already filtered member prefix may
         // omit candidates which become relevant again on backspace.
@@ -192,7 +200,9 @@ impl Menu {
         let Some(primary) = selections.last() else {
             return;
         };
-        let start = api.offset_to_position(request.query_start);
+        let Some(start) = query_start(&api, &request, &source) else {
+            return self.close();
+        };
         let Some(query) = prefix(&source, start, primary.head) else {
             return;
         };
@@ -475,6 +485,28 @@ fn documentation(item: &Completion) -> Option<&str> {
     item.documentation
         .as_deref()
         .filter(|doc| !doc.trim().is_empty())
+}
+
+fn query_start(
+    api: &EditorApi,
+    request: &EditorCompletionRequest,
+    source: &str,
+) -> Option<EditorPosition> {
+    // NSH clamps offsets past EOF. Deleting the trigger at EOF must end the
+    // request, even though the clamped start still equals the caret.
+    let start = api.offset_to_position(request.query_start);
+    if api.position_to_offset(start) != request.query_start {
+        return None;
+    }
+    if let Some(trigger) = &request.character {
+        let offset = request
+            .query_start
+            .checked_sub(trigger.encode_utf16().count() as u32)?;
+        if prefix(source, api.offset_to_position(offset), start)? != *trigger {
+            return None;
+        }
+    }
+    Some(start)
 }
 
 fn prefix(source: &str, start: EditorPosition, end: EditorPosition) -> Option<String> {

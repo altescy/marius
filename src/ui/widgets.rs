@@ -150,6 +150,11 @@ impl Widget {
         self.state.with(|v| v["disabled"] == true)
     }
 
+    fn continuous(self, default: bool) -> bool {
+        self.state
+            .with_untracked(|v| v["continuous_update"].as_bool().unwrap_or(default))
+    }
+
     fn set(self, field: &str, value: Value) {
         if self.disabled() || self.state.with(|v| v[field] == value) {
             return;
@@ -409,6 +414,28 @@ fn slider_control(widget: Widget, model: &str) -> AnyElement {
     let field = if selection { "index" } else { "value" };
     let integer = !model.starts_with("Float");
     let range = model.contains("Range");
+    let draft = signal(None::<SliderValue>);
+    effect(move || {
+        if widget.disabled() {
+            draft.set(None);
+        }
+    });
+    let commit = move |change: SliderValue| {
+        let encode = |n: f64| {
+            if integer {
+                json!(n.round() as i64)
+            } else {
+                json!(n)
+            }
+        };
+        widget.set(
+            field,
+            match change {
+                SliderValue::Single(n) => encode(n),
+                SliderValue::Range(lo, hi) => json!([encode(lo), encode(hi)]),
+            },
+        );
+    };
     let label = move |n: f64| {
         if selection {
             state.with(|v| {
@@ -422,6 +449,9 @@ fn slider_control(widget: Widget, model: &str) -> AnyElement {
         }
     };
     let value = move || {
+        if let Some(change) = draft.get() {
+            return change;
+        }
         state.with(|v| {
             let value = &v[field];
             if range {
@@ -470,20 +500,17 @@ fn slider_control(widget: Widget, model: &str) -> AnyElement {
                 .disabled(move || widget.disabled())
                 .value(value)
                 .on_change(move |change: &SliderValue| {
-                    let encode = |n: f64| {
-                        if integer {
-                            json!(n.round() as i64)
-                        } else {
-                            json!(n)
-                        }
-                    };
-                    widget.set(
-                        field,
-                        match *change {
-                            SliderValue::Single(n) => encode(n),
-                            SliderValue::Range(lo, hi) => json!([encode(lo), encode(hi)]),
-                        },
-                    );
+                    if widget.continuous(true) {
+                        commit(*change);
+                    } else {
+                        draft.set(Some(*change));
+                    }
+                })
+                .on_change_end(move |change: &SliderValue| {
+                    if draft.get_untracked().is_some() {
+                        draft.set(None);
+                        commit(*change);
+                    }
                 })
                 .w(px(220.0)),
         )
@@ -605,39 +632,50 @@ fn select_index(current: &Value, i: usize) -> Value {
 }
 
 fn text_input(widget: Widget, model: &str) -> AnyElement {
+    let text = matches!(model, "TextModel" | "TextareaModel");
+    let integer = model.contains("Int");
+    let draft = signal(None::<String>);
+    let send = move |raw: &str| {
+        if text {
+            widget.set("value", json!(raw));
+        } else if let Some(value) = widget
+            .state
+            .with_untracked(|v| parse_number(v, integer, raw.trim()))
+        {
+            widget.set("value", value);
+        }
+    };
+    let commit = move || {
+        if let Some(raw) = draft.get_untracked() {
+            send(&raw);
+            draft.set(None);
+        }
+    };
     let field = input()
         .test_id("widget-text")
         .multiline(model == "TextareaModel")
         .readonly(move || widget.disabled())
         .placeholder(move || widget.string("placeholder"))
-        .text_color(theme::TEXT);
-    let field = if matches!(model, "TextModel" | "TextareaModel") {
-        field
-            .value(move || widget.string("value"))
-            .on_change(move |v: &str| widget.set("value", json!(v)))
-    } else {
-        // A sign or an incomplete decimal is valid while editing. Commit
-        // numbers on Return or blur and revert invalid drafts.
-        let draft = signal(None::<String>);
-        let integer = model.contains("Int");
-        let commit = move || {
-            if let Some(raw) = draft.get_untracked() {
-                if let Some(value) = widget.state.with(|v| parse_number(v, integer, raw.trim())) {
-                    widget.set("value", value);
+        .text_color(theme::TEXT)
+        .value(move || {
+            draft.get().unwrap_or_else(|| {
+                if text {
+                    widget.string("value")
+                } else {
+                    widget.state.with(|v| v["value"].to_string())
                 }
-                draft.set(None);
-            }
-        };
-        field
-            .value(move || {
-                draft
-                    .get()
-                    .unwrap_or_else(|| widget.state.with(|v| v["value"].to_string()))
             })
-            .on_change(move |v: &str| draft.set(Some(v.to_owned())))
-            .on_submit(move |_: &str| commit())
-            .on_blur(commit)
-    };
+        })
+        .on_change(move |raw: &str| {
+            let continuous = widget.continuous(text);
+            // Keep incomplete numbers such as "-" or "1." editable.
+            draft.set((!text || !continuous).then(|| raw.to_owned()));
+            if continuous {
+                send(raw);
+            }
+        })
+        .on_submit(move |_: &str| commit())
+        .on_blur(commit);
     view()
         .flex_row()
         .gap(px(8.0))

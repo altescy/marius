@@ -39,6 +39,11 @@ fn notebook_window(windows: Windows, document: Document) -> desktop::Window {
     let mut bar = nsh_core::desktop::TitleBarOptions::default();
     bar.style = nsh_core::desktop::TitleBarStyle::Hidden;
     bar.height = Some(px(toolbar::HEIGHT));
+    if nsh_core::element::os() == nsh_core::platform::Os::MacOs {
+        // An explicit offset also sets the top edge of the 14-point buttons.
+        let top = (toolbar::HEIGHT - 14.0) / 2.0;
+        bar.controls_offset = Some(Point::new(px(18.0), px(top)));
+    }
     let mut attributes = nsh_core::desktop::WindowAttributes::default();
     attributes.title_bar = Some(bar);
     attributes.min_size = Some(Some(Size::new(px(760.0), px(420.0))));

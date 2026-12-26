@@ -6,6 +6,28 @@ fn contains(app: &Headless, text: &str) -> bool {
 }
 
 #[test]
+fn deleting_the_member_trigger_dismisses_completion_before_enter() {
+    let mut app = launch(Root::of::<CompletionLayout>());
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "foo").unwrap();
+    app.press_key(".").unwrap();
+    app.wait_for("id:completion-list").unwrap();
+    app.press_key("t").unwrap();
+    app.press_key("backspace").unwrap();
+    app.wait_for("id:completion-list").unwrap();
+    app.press_key("backspace").unwrap();
+    app.wait_for_gone("id:completion-list", Duration::from_secs(1))
+        .unwrap();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "x").unwrap();
+    assert!(
+        app.shows("foo") && app.shows("x"),
+        "{:?}",
+        app.screen().texts()
+    );
+}
+
+#[test]
 fn completion_accepts_pointer_and_keyboard_after_scrolling() {
     for pointer in [true, false] {
         let mut app = launch(Root::of::<CompletionLayout>());

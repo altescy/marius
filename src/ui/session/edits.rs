@@ -14,8 +14,8 @@ pub(super) enum Edit {
         to: usize,
     },
     State {
-        index: usize,
-        kind: Kind,
+        cell: Signal<Cell>,
+        kind: Option<Kind>,
         outputs: Vec<Output>,
         count: Option<usize>,
     },
@@ -40,6 +40,28 @@ impl Detached {
 }
 
 impl Session {
+    // The signal follows the row through moves and delete/undo, even when its
+    // execution ID changes. A kind change remains reversible after a new run.
+    pub fn invalidate_output_history(self, row: Row) {
+        self.history.with(|history| {
+            history.retain_mut(|edit| {
+                if let Edit::State {
+                    cell,
+                    kind,
+                    outputs,
+                    count,
+                } = edit
+                    && *cell == row.cell
+                {
+                    outputs.clear();
+                    *count = None;
+                    return kind.is_some();
+                }
+                true
+            });
+        });
+    }
+
     fn new_id(self) -> CellId {
         self.next_id.with(|id| {
             let next = CellId(*id);
@@ -92,26 +114,28 @@ impl Session {
                 Edit::Move { from: to, to: from }
             }
             Edit::State {
-                index,
+                cell,
                 mut kind,
                 mut outputs,
                 mut count,
             } => {
-                let row = self.rows.with_untracked(|rows| rows[index]);
-                self.runtime.forget_displays(row.id);
+                let id = cell.with_untracked(|c| c.id);
+                let row = self.rows.with_untracked(|rows| rows[&id]);
+                self.runtime.forget_displays(id);
                 row.reset_output_view();
                 row.last_run.set(None);
-                let changed_kind = row.cell.with_untracked(|cell| cell.kind != kind);
-                row.cell.update(|cell| {
-                    std::mem::swap(&mut kind, &mut cell.kind);
+                cell.update(|cell| {
+                    if let Some(kind) = &mut kind {
+                        std::mem::swap(kind, &mut cell.kind);
+                    }
                     std::mem::swap(&mut outputs, &mut cell.outputs);
                     std::mem::swap(&mut count, &mut cell.count);
                 });
-                if changed_kind {
+                if kind.is_some() {
                     self.invalidate_diagnostics(row);
                 }
                 Edit::State {
-                    index,
+                    cell,
                     kind,
                     outputs,
                     count,
@@ -246,26 +270,26 @@ impl Session {
             crate::ui::files::message("This cell has attachments. Keep it as Markdown or Raw.");
             return;
         }
-        self.reset_cell(kind);
+        self.reset_cell(Some(kind));
     }
 
     pub fn clear(self) {
         let row = self.current();
-        let kind = row.cell.with_untracked(|cell| {
-            (!cell.outputs.is_empty() || cell.count.is_some()).then_some(cell.kind)
-        });
-        if let Some(kind) = kind {
-            self.reset_cell(kind);
+        if row
+            .cell
+            .with_untracked(|cell| !cell.outputs.is_empty() || cell.count.is_some())
+        {
+            self.reset_cell(None);
         } else {
             row.last_run.set(None);
         }
     }
 
-    fn reset_cell(self, kind: Kind) {
+    fn reset_cell(self, kind: Option<Kind>) {
         let index = self.selected.get_untracked();
         batch(|| {
             let inverse = self.apply(Edit::State {
-                index,
+                cell: self.current().cell,
                 kind,
                 outputs: vec![],
                 count: None,

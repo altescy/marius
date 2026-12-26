@@ -1,7 +1,7 @@
 use marius::notebook::CellId;
 use nsh_base::{
-    Command, CommandApi, CommandEntry, CommandItem, EditorDiagnosticSeverity, EditorPosition,
-    EditorSelection, command,
+    Command, CommandApi, CommandEntry, CommandGroup, CommandItem, EditorDiagnosticSeverity,
+    EditorPosition, EditorSelection, command,
 };
 use nsh_core::{
     keymap::{OverFocused, When},
@@ -117,13 +117,30 @@ fn visible_items<T>(
 const ITEM_HEIGHT: f32 = 36.0;
 const DIAGNOSTIC_HEIGHT: f32 = 54.0;
 
+fn group_header(group: &CommandGroup) -> View {
+    view()
+        .h(px(30.0))
+        .flex_row()
+        .items_center()
+        .px(px(12.0))
+        .gap(px(10.0))
+        .child(
+            text(group.heading.clone())
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::ACCENT),
+        )
+        .child(view().flex_1().h(px(1.0)).bg(theme::BORDER))
+}
+
 fn row(entry: &CommandEntry, editing: bool) -> View {
     // The renderer has its own slot inside the highlighted option.
     view()
         .h(px(ITEM_HEIGHT))
         .flex_row()
         .items_center()
-        .px(px(12.0))
+        .pl(px(24.0))
+        .pr(px(12.0))
         .child(
             text(entry.label.clone())
                 .test_id(&format!("command-label-{}", entry.id))
@@ -386,15 +403,7 @@ fn panel<T: PartialEq + Copy + 'static>(
                                 .placeholder_color(theme::TEXT_SECONDARY)
                         })
                         .separator(false)
-                        .group_style(|group| {
-                            group
-                                .h(px(34.0))
-                                .px(px(12.0))
-                                .justify_center()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::TEXT_SECONDARY)
-                        })
+                        .render_group(group_header)
                         .item_class("focus:bg-accent")
                         .item_style(move |item| {
                             item.h(px(height)).justify_center().rounded(px(7.0))

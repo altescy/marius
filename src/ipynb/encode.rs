@@ -10,10 +10,7 @@ struct Notebook<'a> {
     cells: Vec<Record<'a>>,
 }
 
-struct Record<'a> {
-    cell: &'a Cell,
-    include_id: bool,
-}
+struct Record<'a>(&'a Cell);
 
 struct Lines<'a>(&'a str);
 
@@ -27,11 +24,10 @@ impl Serialize for Lines<'_> {
 // still be shared with the live document while the writer runs.
 impl Serialize for Record<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let cell = self.cell;
+        let cell = self.0;
         let mut map = serializer.serialize_map(None)?;
         for (key, value) in cell.fields.iter() {
             match key.as_str() {
-                "id" if !self.include_id => continue,
                 "metadata" | "cell_type" | "source" => continue,
                 "outputs" | "execution_count" if cell.kind == Kind::Code => {
                     continue;
@@ -64,21 +60,9 @@ impl Serialize for Record<'_> {
 
 impl Document {
     pub(super) fn encode(&self) -> anyhow::Result<Vec<u8>> {
-        let with_ids = self
-            .fields
-            .get("nbformat_minor")
-            .and_then(Value::as_u64)
-            .is_some_and(|v| v >= 5);
         let document = Notebook {
             fields: &self.fields,
-            cells: self
-                .cells
-                .iter()
-                .map(|cell| Record {
-                    cell,
-                    include_id: with_ids || cell.source_form != SourceForm::New,
-                })
-                .collect(),
+            cells: self.cells.iter().map(Record).collect(),
         };
         let mut bytes = serde_json::to_vec_pretty(&document)?;
         bytes.push(b'\n');

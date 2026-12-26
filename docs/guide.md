@@ -2,7 +2,9 @@
 
 Open a local Jupyter notebook (`.ipynb`, nbformat 4) from the **File** menu
 or start with a blank notebook. You can edit cells and view saved results
-without setting up a kernel.
+without setting up a kernel. Marius normalizes notebooks to nbformat 4.5
+when opening them and assigns missing cell IDs. The file on disk changes
+only when you save.
 
 ## Work with multiple notebooks
 
@@ -173,7 +175,8 @@ an empty code cell. Press **Z** to restore the original.
 
 Marius keeps up to 100 cell operations per open notebook. **Mod+Z** and
 **Mod+Shift+Z** work separately on the selected cell's text. Neither
-history rolls back code execution or kernel variables.
+history rolls back code execution or kernel variables. Running a cell
+again removes earlier output clears for that cell from both undo and redo.
 
 Use **Interrupt execution** to stop a running cell. **Restart kernel**
 clears variables and execution status icons. Existing outputs and execution
@@ -293,8 +296,10 @@ project.
 
 Marius supports buttons, checkboxes, text and numeric inputs, sliders
 (including ranges), single and multiple selection, progress bars, labels,
-validation indicators and output widgets. Press **Enter** or leave a
-numeric field to commit its value. Tabs, accordions, stacks and boxes can
+validation indicators and output widgets. With `continuous_update=False`,
+release a slider or leave an input to send its value to the kernel.
+**Enter** also commits single-line inputs, including numeric fields.
+Tabs, accordions, stacks and boxes can
 group controls. Grid boxes use wrapping rows. HTML and HTMLMath display
 plain text without scripts, styling or math typesetting. Custom JavaScript
 widgets are unsupported.

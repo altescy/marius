@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 use crate::notebook::{Cell, CellId, Kind, Output, SourceForm};
 
+const NBFORMAT_MINOR: u64 = 5;
+
 #[derive(Clone)]
 pub struct Origin {
     pub path: PathBuf,
@@ -50,7 +52,7 @@ impl Document {
         Self {
             origin: None,
             fields: json!({
-                "nbformat":4, "nbformat_minor":5,
+                "nbformat":4, "nbformat_minor":NBFORMAT_MINOR,
                 "metadata":{"kernelspec":{"name":"python3","display_name":"Python 3","language":"python"}}
             }).as_object().unwrap().clone().into(),
             cells: vec![Cell::new(CellId(1), String::new(), Kind::Code)],
@@ -72,6 +74,7 @@ impl Document {
                 .is_some(),
             "Missing nbformat minor version"
         );
+        fields.insert("nbformat_minor".into(), json!(NBFORMAT_MINOR));
         ensure!(
             fields.get("metadata").is_some_and(Value::is_object),
             "Missing notebook metadata"
@@ -87,29 +90,23 @@ impl Document {
                     .with_context(|| format!("Invalid cell {}", i + 1))
             })
             .collect::<Result<_>>()?;
-        if fields
-            .get("nbformat_minor")
-            .and_then(Value::as_u64)
-            .is_some_and(|v| v >= 5)
-        {
-            let mut ids = HashSet::new();
-            for cell in &mut cells {
-                let valid = cell
-                    .fields
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| {
-                        (1..=64).contains(&id.len())
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                            && ids.insert(id.to_owned())
-                    });
-                if !valid {
-                    let id = Uuid::new_v4().simple().to_string();
-                    ids.insert(id.clone());
-                    Arc::make_mut(&mut cell.fields).insert("id".into(), id.into());
-                }
+        let mut ids = HashSet::new();
+        for cell in &mut cells {
+            let valid = cell
+                .fields
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                        && ids.insert(id.to_owned())
+                });
+            if !valid {
+                let id = Uuid::new_v4().simple().to_string();
+                ids.insert(id.clone());
+                Arc::make_mut(&mut cell.fields).insert("id".into(), id.into());
             }
         }
         Ok(Self {
@@ -335,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_keep_new_ids_and_legacy_notebooks_keep_their_schema() -> Result<()> {
+    fn snapshots_keep_new_ids() -> Result<()> {
         let mut doc = Document::blank();
         let snapshot = |doc: &Document| Document {
             fields: doc.fields.clone(),
@@ -347,9 +344,40 @@ mod tests {
         let after: Value = serde_json::from_slice(&snapshot(&doc).encode()?)?;
         assert!(before["cells"][0]["id"].is_string());
         assert_eq!(before["cells"][0]["id"], after["cells"][0]["id"]);
-        Arc::make_mut(&mut doc.fields).insert("nbformat_minor".into(), json!(4));
-        let legacy: Value = serde_json::from_slice(&doc.encode()?)?;
-        assert!(legacy["cells"][0].get("id").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn opening_upgrades_to_45_before_duplicating_and_saving() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("older.ipynb");
+        let original = json!({
+            "nbformat": 4, "nbformat_minor": 4, "metadata": {},
+            "cells": [
+                {"cell_type":"markdown","source":["# Intro\n","more"],"metadata":{}},
+                {"cell_type":"code","source":"1","metadata":{},"execution_count":null,"outputs":[]}
+            ]
+        });
+        fs::write(&path, original.to_string())?;
+        let mut doc = Document::open(&path)?;
+        assert_eq!(doc.fields["nbformat_minor"], 5);
+        assert_eq!(fs::read_to_string(&path)?, original.to_string());
+        doc.cells.push(doc.cells[0].duplicate(CellId(3)));
+        let ids = doc
+            .cells
+            .iter()
+            .map(|c| c.fields["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3);
+        doc.save(path.clone())?;
+        let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(saved["nbformat_minor"], 5);
+        assert_eq!(saved["cells"][2]["source"], original["cells"][0]["source"]);
+        let reopened = Document::open(&path)?;
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(saved["cells"][i]["id"], *id);
+            assert_eq!(reopened.cells[i].fields["id"], *id);
+        }
         Ok(())
     }
 

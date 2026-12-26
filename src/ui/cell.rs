@@ -18,6 +18,7 @@ pub(super) const RIGHT_MARGIN: f32 = 30.0;
 pub(super) const SOURCE_PADDING: f32 = 13.0;
 pub(super) const SOURCE_SIZE: f32 = 14.0;
 pub(super) const SOURCE_HEIGHT: f32 = 21.0;
+const CELL_RADIUS: f32 = 9.0;
 
 pub(super) fn language(session: Session, kind: Kind) -> String {
     match kind {
@@ -64,10 +65,24 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
             let click = stored(None);
             view()
                 .flex_1()
+                .child(when(
+                    move || selected.get() && !session.editing.get(),
+                    || {
+                        view()
+                            .test_id("cell-selection")
+                            .absolute()
+                            .left(px(-8.0))
+                            .top(px(CELL_RADIUS))
+                            .bottom(px(CELL_RADIUS))
+                            .w(px(3.0))
+                            .rounded_full()
+                            .bg(theme::ACCENT)
+                    },
+                ))
                 .child(
                     view()
                         .test_id(&format!("cell-{}", row.id.0))
-                        .rounded(px(9.0))
+                        .rounded(px(CELL_RADIUS))
                         .border_1()
                         .border_color(move || {
                             if selected.get() && session.editing.get() {
@@ -83,22 +98,6 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
                                 theme::SURFACE
                             }
                         })
-                        .child(
-                            view()
-                                .absolute()
-                                .left(px(-6.0))
-                                .top(px(3.0))
-                                .bottom(px(3.0))
-                                .w(px(3.0))
-                                .rounded(px(2.0))
-                                .bg(move || {
-                                    if selected.get() {
-                                        theme::ACCENT
-                                    } else {
-                                        AdaptiveColor::TRANSPARENT
-                                    }
-                                }),
-                        )
                         .child(
                             when(
                                 move || {

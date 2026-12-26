@@ -154,6 +154,12 @@ impl<T> CellHistory<T> {
         !self.redo.is_empty()
     }
 
+    /// Invalidate superseded state on both sides of the current history position.
+    pub fn retain_mut(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
+        self.undo.retain_mut(|step| keep(&mut step.inverse));
+        self.redo.retain_mut(|step| keep(&mut step.inverse));
+    }
+
     pub fn record(&mut self, inverse: T, before: usize, after: usize) {
         self.redo.clear();
         self.undo.push_back(Step {

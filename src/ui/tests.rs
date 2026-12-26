@@ -841,6 +841,41 @@ fn display_updates_replace_all_live_outputs_and_save_without_transient_ids() {
 #[cfg(unix)]
 #[test]
 #[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
+fn rerunning_invalidates_only_this_cells_output_undo_and_redo() {
+    let mut doc = Document::blank();
+    doc.cells[0].edit("print('after')");
+    doc.cells[0].count = Some(42);
+    doc.cells[0].outputs.push(Output::new(json!({
+        "output_type":"stream","name":"stdout","text":"before\n"
+    })));
+    doc.cells.push(doc.cells[0].duplicate(CellId(2)));
+    let (mut app, tmp) = open_python_notebook(doc);
+    for key in ["j", "mod+backspace", "k", "mod+backspace", "mod+enter"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    app.press_key("z").unwrap();
+    app.wait_for("id:output-2").unwrap();
+    assert!(app.shows("after"));
+    // Undo a new clear, then run again with that clear on the redo stack.
+    for key in ["k", "mod+backspace", "z", "mod+enter"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for("text:[2]").unwrap();
+    app.press_key("shift+z").unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:analysis.ipynb").unwrap();
+    let saved = Document::open(&tmp.path().join("analysis.ipynb")).unwrap();
+    assert_eq!(saved.cells[0].count, Some(2));
+    assert_eq!(saved.cells[0].outputs[0].0["text"], "after\n");
+    assert_eq!(saved.cells[1].count, Some(42));
+    assert_eq!(saved.cells[1].outputs[0].0["text"], "before\n");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
 fn execution_feedback_follows_the_cell_and_hides_on_edit_or_clear() {
     let (mut app, _tmp) = open_python_notebook(Document::blank());
     app.press_key("enter").unwrap();
@@ -1618,6 +1653,45 @@ for _ in tqdm(range(10), desc='A & B', mininterval=0):
 #[cfg(unix)]
 #[test]
 #[ignore = "requires MARIUS_TEST_PYTHON with ipywidgets"]
+fn deferred_widget_changes_reach_the_kernel_once_on_blur_or_release() {
+    let mut doc = Document::blank();
+    doc.cells[0].edit(
+        r#"import ipywidgets as w
+field = w.Textarea(continuous_update=False)
+slider = w.IntSlider(value=50, continuous_update=False)
+status = w.Label(value="initial")
+events = []
+def changed(change):
+    events.append(str(change.new))
+    status.value = "events: " + ", ".join(events)
+field.observe(changed, names="value")
+slider.observe(changed, names="value")
+display(w.VBox([field, slider, status]))"#,
+    );
+    let (mut app, _tmp) = open_python_notebook(doc);
+    app.press("id:run").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    app.type_text("id:widget-text", "abc").unwrap();
+    app.wait(Duration::from_millis(150)).unwrap();
+    assert!(app.shows("initial"));
+    app.press_key("tab").unwrap();
+    app.wait_for("text:events: abc").unwrap();
+    app.drag_and_hold(
+        "role:adjustable",
+        Point::new(px(55.0), px(0.0)),
+        Default::default(),
+    )
+    .unwrap();
+    app.wait_for("text:75").unwrap();
+    assert!(app.shows("events: abc"));
+    app.drop_held().unwrap();
+    app.wait_for("text:events: abc, 75").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipywidgets"]
 fn native_widget_interaction_and_retirement() {
     use nsh_testing::DialogAnswer;
     let python = std::path::PathBuf::from(std::env::var_os("MARIUS_TEST_PYTHON").unwrap());
@@ -1905,8 +1979,10 @@ fn command_text_and_keyboard_highlight_follow_both_appearances() {
         app.wait_for("id:commands").unwrap();
         app.press("id:commands").unwrap();
         app.wait_for("text:Run cell").unwrap();
+        let bounds = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+        assert!(bounds("text:Execution").origin.x < bounds("id:command-label-run").origin.x);
         let center = |selector| {
-            let bounds = app.screen().layout(selector).unwrap().unwrap().bounds;
+            let bounds = bounds(selector);
             bounds.origin.y.0 + bounds.size.height.0 / 2.0
         };
         for selector in ["id:command-label-run", "id:command-keys-run"] {
@@ -1928,6 +2004,10 @@ fn command_text_and_keyboard_highlight_follow_both_appearances() {
         );
         assert_eq!(
             foreground(&app, "text:Execution"),
+            color(theme::ACCENT).into()
+        );
+        assert_eq!(
+            foreground(&app, "text:Run all cells"),
             color(theme::TEXT_SECONDARY).into()
         );
         assert_eq!(
@@ -1966,6 +2046,38 @@ fn command_text_and_keyboard_highlight_follow_both_appearances() {
             color(theme::TEXT_SECONDARY).into()
         );
     }
+}
+
+#[test]
+fn selection_bar_tracks_the_straight_edge_and_gives_way_to_the_editor_border() {
+    let mut app = start();
+    let check_bar = |app: &Headless, id| {
+        let screen = app.screen();
+        assert_eq!(screen.count("id:cell-selection").unwrap(), 1);
+        let cell = screen.layout(id).unwrap().unwrap().bounds;
+        let radius = screen.view_style(id).unwrap().unwrap().corner_radii[0];
+        let bar = screen.layout("id:cell-selection").unwrap().unwrap().bounds;
+        assert_eq!(bar.origin.x + bar.size.width + px(5.0), cell.origin.x);
+        assert_eq!(bar.origin.y, cell.origin.y + radius);
+        assert_eq!(bar.size.height + radius * 2.0, cell.size.height);
+    };
+    check_bar(&app, "id:cell-1");
+    let accent = app
+        .screen()
+        .view_style("id:cell-selection")
+        .unwrap()
+        .unwrap()
+        .background_color
+        .unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    assert_eq!(app.screen().count("id:cell-selection").unwrap(), 0);
+    let editor = app.screen().view_style("id:cell-1").unwrap().unwrap();
+    assert_eq!(editor.border_colors, [accent; 4]);
+    app.press_key("escape").unwrap();
+    check_bar(&app, "id:cell-1");
+    app.press("id:gutter-3").unwrap();
+    check_bar(&app, "id:cell-3");
 }
 
 #[test]

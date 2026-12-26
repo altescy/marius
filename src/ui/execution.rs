@@ -452,6 +452,7 @@ impl Session {
             let Some(row) = self.rows.with_untracked(|rows| rows.get(&cell).copied()) else {
                 continue;
             };
+            self.invalidate_output_history(row);
             row.cell.update(|cell| {
                 if let Some(previous) = cell.outputs.get_mut(index) {
                     previous.update_display(&output);
@@ -518,6 +519,7 @@ impl Session {
         if row.cell.with_untracked(|c| c.kind != Kind::Code) {
             return;
         }
+        self.invalidate_output_history(row);
         if matches!(event, Event::Started(_) | Event::Clear(_)) {
             rt.forget_displays(cell);
         }

@@ -228,7 +228,15 @@ pub(super) fn header(s: Session) -> impl IntoElement {
         .flex_row()
         .items_center()
         .h(move || desktop::title_bar().top.max(px(HEIGHT)))
-        .pl(move || desktop::title_bar().left + px(16.0))
+        .pl(move || {
+            let left = desktop::title_bar().left;
+            // The macOS inset already includes 8 points after the traffic lights.
+            if nsh_core::element::os() == nsh_core::platform::Os::MacOs && left > px(0.0) {
+                left + px(8.0)
+            } else {
+                left + px(16.0)
+            }
+        })
         .pr(move || desktop::title_bar().right + px(16.0))
         .gap(px(3.0))
         .border_b_1()

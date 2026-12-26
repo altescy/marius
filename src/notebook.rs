@@ -21,7 +21,6 @@ pub enum Kind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceForm {
-    New,
     Text,
     Lines,
 }
@@ -44,7 +43,7 @@ impl Cell {
             id,
             source,
             kind,
-            SourceForm::New,
+            SourceForm::Text,
             Map::from_iter([(
                 "id".into(),
                 uuid::Uuid::new_v4().simple().to_string().into(),
