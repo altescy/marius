@@ -39,6 +39,10 @@ cask = <<~CASK
     depends_on macos: :sonoma
 
     app "Marius.app"
+
+    postflight_steps do
+      run "/usr/bin/xattr", args: ["-drs", "com.apple.quarantine", "{{appdir}}/Marius.app"]
+    end
   end
 CASK
 
