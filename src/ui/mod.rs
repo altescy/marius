@@ -9,6 +9,7 @@ mod icons;
 mod image_view;
 mod kernels;
 mod lines;
+mod outline;
 mod output;
 mod palette;
 mod plot;
@@ -68,26 +69,38 @@ fn workspace(windows: Windows, document: Document) -> impl IntoElement {
 }
 
 fn notebook(session: Session) -> impl IntoElement {
+    session.watch_outline();
+    let cells = list(move || session.len(), move |at| cell::render(session, at))
+        .key_at(move |index| session.rows.with(|rows| rows[index].id))
+        .element_ref(&session.list)
+        .test_id("notebook")
+        .estimated_item_size(px(105.0))
+        .content_padding_bottom(px(diagnostics::INSET))
+        .on_scroll(move |event: &ScrollEvent| session.outline.on_scroll(event))
+        .on_viewable_items_change(move |items: &ViewableItems| session.visible.set(items.viewable))
+        .flex_1()
+        .w_full();
     view()
         .flex_1()
         .bg(theme::SURFACE)
         .text_color(theme::TEXT)
         .child(toolbar::header(session))
         .child(
-            list(move || session.len(), move |at| cell::render(session, at))
-                .key_at(move |index| session.rows.with(|rows| rows[index].id))
-                .element_ref(&session.list)
-                .test_id("notebook")
-                .estimated_item_size(px(105.0))
-                .content_padding_bottom(px(diagnostics::INSET))
-                .on_viewable_items_change(move |items: &ViewableItems| {
-                    session.visible.set(items.viewable)
-                })
+            view()
+                .flex_row()
                 .flex_1()
-                .w_full(),
+                .min_h(px(0.0))
+                .child(outline::sidebar(session))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(cells)
+                        .child(diagnostics::render(session)),
+                ),
         )
         .child(toolbar::status(session))
-        .child(diagnostics::render(session))
+        .child(outline::popup(session))
         .child(palette::render(session))
         .child(server::render(session))
 }

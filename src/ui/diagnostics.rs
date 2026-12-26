@@ -207,7 +207,7 @@ pub(super) fn render(session: Session) -> impl IntoElement {
             } else {
                 0.0
             };
-            px(toolbar::STATUS_HEIGHT + GAP + lift)
+            px(GAP + lift)
         })
         .items_center()
         .pointer_events(PointerEvents::BoxNone)

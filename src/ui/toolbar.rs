@@ -319,6 +319,14 @@ pub(super) fn header(s: Session) -> impl IntoElement {
 }
 
 pub(super) fn status(s: Session) -> impl IntoElement {
+    let position = move || format!("Cell {} of {}", s.selected.get() + 1, s.len());
+    let contents_color = move || {
+        if s.outline.open.get() {
+            theme::ACCENT
+        } else {
+            theme::TEXT_SECONDARY
+        }
+    };
     let counts = computed(move || {
         s.rows.with(|rows| {
             let mut counts = super::assistance::Counts::default();
@@ -331,15 +339,29 @@ pub(super) fn status(s: Session) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
-        .px(px(16.0))
+        .pl(px(9.0))
+        .pr(px(16.0))
         .h(px(STATUS_HEIGHT))
         .gap(px(12.0))
         .border_t_1()
         .border_color(theme::BORDER)
         .child(
-            text(move || format!("Cell {} of {}", s.selected.get() + 1, s.len()))
-                .text_color(theme::TEXT_SECONDARY)
-                .text_size(px(12.0)),
+            control("contents", "Table of contents", move || s.toggle_outline())
+                .label(move || format!("Table of contents, {}", position()))
+                .w(auto())
+                .h(px(27.0))
+                .px(px(7.0))
+                .gap(px(6.0))
+                .bg(move || {
+                    if s.outline.open.get() {
+                        theme::SELECTION
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .text_color(contents_color)
+                .child(dynamic(move || Icon::Contents.draw(16.0, contents_color())))
+                .child(text(position).text_size(px(12.0))),
         )
         .child(
             text(move || {

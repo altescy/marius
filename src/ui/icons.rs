@@ -6,6 +6,9 @@ use nsh_core::{
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
     Notebook,
+    Contents,
+    Pin,
+    Pinned,
     Folder,
     Waiting,
     Running,
@@ -18,6 +21,7 @@ pub(super) enum Icon {
     Left,
     Right,
     Expand,
+    Copy,
     Chevron,
     More,
     Play,
@@ -32,6 +36,9 @@ pub(super) enum Icon {
 impl Icon {
     pub fn draw(self, size: f32, color: AdaptiveColor) -> impl IntoElement {
         let path = match self {
+            Self::Contents => "M3 5h.6M3 12h.6M3 19h.6M9 5h12M9 12h12M9 19h9",
+            Self::Pin => "M15 3l6 6-2.5 1-4.5 5-.2 3.8L5.2 10.2 9 10l5-4.5ZM9.5 14.5l-6 6",
+            Self::Pinned => "M7 3h10l-1.5 3v6l3 3h-13l3-3V6ZM12 15v6",
             Self::Folder => "M3 8v-2q0-2 2-2h4l3 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V8ZM3 10h18",
             Self::Waiting => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
             Self::Running => "M12 3a9 9 0 1 1-8 5",
@@ -46,6 +53,7 @@ impl Icon {
             Self::Left => "M15 6l-6 6 6 6",
             Self::Right => "M9 6l6 6-6 6",
             Self::Expand => "M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7",
+            Self::Copy => "M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1M9 9h12v12H9Z",
             Self::Plus => "M5 12h14M12 5v14",
             Self::Chevron => "M6 9l6 6 6-6",
             Self::More => "M5 12h.1M12 12h.1M19 12h.1",
@@ -59,7 +67,7 @@ impl Icon {
             }
             Self::Close => "M6 6l12 12M18 6 6 18",
         };
-        let fill = if matches!(self, Self::Play | Self::RunAll | Self::Stop) {
+        let fill = if matches!(self, Self::Play | Self::RunAll | Self::Stop | Self::Pinned) {
             "currentColor"
         } else {
             "none"

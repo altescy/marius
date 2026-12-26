@@ -99,6 +99,20 @@ Click **+** below the selected cell's output to insert a code cell, or
 use the adjacent arrow to choose a cell type. To insert elsewhere, hover
 between cells or above the first cell to reveal the same controls.
 
+### Navigate with the table of contents
+
+Click the cell position at the bottom left (for example, **Cell 9 of 16**)
+or choose **Table of contents** in the command palette. The list follows
+the headings in Markdown cells. Click a heading to jump to it, or use
+**↑** and **↓** in the popup and press **Enter**. Press **Esc** to return
+without moving.
+
+Click the pin to keep the list beside the notebook. As you scroll, the
+sidebar highlights the section at the top of the notebook and keeps its
+heading in view. Scrolling leaves the selected cell unchanged. Click the
+pin again to return to the popup. The cell position button hides and
+reopens the list in the same layout until you close the notebook.
+
 ### Find a command
 
 Click the search icon or press **Mod+K** in either mode. **Mod** is Command on
@@ -276,6 +290,12 @@ project.
 ## Explore results
 
 - Click the chevron beside a cell's output to hide or show it.
+- Drag across text, a traceback or a value in a table and press **Mod+C**
+  to copy the selection to the system clipboard.
+- Hover over a result and click the copy icon on the right to copy the
+  full text (including lines omitted from the preview), a PNG or JPEG
+  image, or an inline table. Tables include the headers and all available
+  rows and columns, separated by tabs.
 - Click a PNG or JPEG image to zoom and pan. Choose **Fit** to reset the view.
 - Choose **Explore DataFrame** to filter and sort a table. Only rows and
   columns included in the output are available. In Python, use

@@ -79,6 +79,190 @@ fn start() -> Headless {
     launch(Root::of::<LargeNotebook>())
 }
 
+#[component]
+fn OutlineNotebook() -> impl IntoElement {
+    desktop::window().id("main").content(|| {
+        let mut doc = Document::blank();
+        doc.cells = (1..=120)
+            .map(|n| {
+                let (source, kind) = match n {
+                    1 => (
+                        "# Report\n\n## **売上** [analysis](https://example.org)".into(),
+                        Kind::Markdown,
+                    ),
+                    2 => ("# Raw".into(), Kind::Raw),
+                    3 => ("~~~\n# Example\n~~~".into(), Kind::Markdown),
+                    90 => ("Results\n-------".into(), Kind::Markdown),
+                    120 => ("# Report".into(), Kind::Markdown),
+                    _ => ("# Comment".into(), Kind::Code),
+                };
+                Cell::new(CellId(n), source, kind)
+            })
+            .collect();
+        super::workspace(super::files::Windows::new(), doc)
+    })
+}
+
+#[test]
+fn outline_keeps_the_footer_and_scrolls_to_recycled_cells_in_both_appearances() {
+    use nsh_core::platform::ColorScheme;
+    for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+        let mut config = EngineConfig::new(Root::of::<OutlineNotebook>().tokens(super::tokens()));
+        config.viewport = Size::new(px(760.0), px(420.0));
+        config.environment.color_scheme = scheme;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:contents").unwrap();
+        let bounds = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds;
+        let before = bounds(&app, "id:notebook");
+        let footer = bounds(&app, "id:contents");
+        app.press("text:Cell 1 of 120").unwrap();
+        app.wait_for("id:heading-3").unwrap();
+        assert!(!app.shows("Table of contents"));
+        assert_eq!(app.screen().count("id:heading-4").unwrap(), 0);
+        assert!(app.shows("売上 analysis"));
+        let panel = bounds(&app, "id:contents-popup");
+        assert_eq!(panel.origin.x, footer.origin.x);
+        assert!(panel.origin.y + panel.size.height <= footer.origin.y);
+        assert_eq!(bounds(&app, "id:notebook"), before);
+        let fill = match scheme {
+            ColorScheme::Dark => super::theme::SELECTION.dark,
+            _ => super::theme::SELECTION.light,
+        };
+        assert_eq!(
+            app.screen()
+                .view_style("id:heading-0")
+                .unwrap()
+                .unwrap()
+                .background_color,
+            Some(u32::from(Rgba::from(fill)))
+        );
+        app.press("id:heading-2").unwrap();
+        app.wait_for("id:cell-90").unwrap();
+        assert!(app.shows("Cell 90 of 120"));
+        assert_eq!(app.screen().count("id:contents-popup").unwrap(), 0);
+        app.press("id:contents").unwrap();
+        app.press("id:contents-pin").unwrap();
+        app.wait_for("id:contents-sidebar").unwrap();
+        assert!(!app.shows("Table of contents"));
+        assert!(bounds(&app, "id:notebook").origin.x > before.origin.x);
+        assert_eq!(bounds(&app, "id:contents").origin.x, footer.origin.x);
+        app.press("id:heading-3").unwrap();
+        app.wait_for("id:cell-120").unwrap();
+        app.wait_for("id:current-heading-3").unwrap();
+        assert!(app.shows("Cell 120 of 120"));
+        app.press("id:heading-0").unwrap();
+        app.wait_for("id:cell-1").unwrap();
+        app.press("id:contents-pin").unwrap();
+        app.wait_for("id:contents-popup").unwrap();
+        app.press("id:contents-close").unwrap();
+        assert_eq!(bounds(&app, "id:notebook"), before);
+    }
+}
+
+#[component]
+fn LongOutline() -> impl IntoElement {
+    desktop::window().id("main").content(|| {
+        let mut doc = Document::blank();
+        doc.cells = (1..=100)
+            .map(|i| Cell::new(CellId(i), format!("# Chapter {i}"), Kind::Markdown))
+            .collect();
+        let body = "売上 📈\n\n".repeat(75);
+        doc.cells.push(Cell::new(
+            CellId(101),
+            format!("# Appendix\n\n{body}## Final details\n\n{body}"),
+            Kind::Markdown,
+        ));
+        super::workspace(super::files::Windows::new(), doc)
+    })
+}
+
+#[test]
+fn pinned_outline_tracks_scrolling_independently_of_selection() {
+    let mut app = launch(Root::of::<LongOutline>());
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-0").unwrap();
+    app.press("id:contents-pin").unwrap();
+    app.wait_for("id:current-heading-0").unwrap();
+    // Keep the selection visible while scrolling back past it.
+    app.press("id:heading-4").unwrap();
+    app.wait_for("id:current-heading-4").unwrap();
+    let y = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds.origin.y;
+    let delta = y(&app, "id:cell-3") - y(&app, "id:cell-5");
+    app.wheel("id:notebook", Point::new(px(0.0), delta + px(12.0)))
+        .unwrap();
+    app.wait_for("id:current-heading-2").unwrap();
+    assert!(app.shows("Cell 5 of 101"));
+    app.wheel("id:notebook", Point::new(px(0.0), px(5000.0)))
+        .unwrap();
+    app.wait_until("outline scrolled", Duration::from_secs(2), |screen| {
+        (25..90).any(|i| screen.count(&format!("id:current-heading-{i}")).unwrap() > 0)
+    })
+    .unwrap();
+    assert!(app.shows("Cell 5 of 101"));
+    app.wheel("id:notebook", Point::new(px(0.0), px(-8000.0)))
+        .unwrap();
+    app.wait_for("id:current-heading-0").unwrap();
+}
+
+#[test]
+fn pinned_outline_tracks_sections_in_one_markdown_cell() {
+    let mut app = launch(Root::of::<LongOutline>());
+    app.press_key("shift+g").unwrap();
+    app.wait_for("id:cell-101").unwrap();
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-101").unwrap();
+    app.press("id:contents-pin").unwrap();
+    app.wait_for("id:heading-101").unwrap();
+    app.press("id:heading-101").unwrap();
+    app.wait_for("id:current-heading-101").unwrap();
+    app.wheel("id:notebook", Point::new(px(0.0), px(-300.0)))
+        .unwrap();
+    app.wait_for("id:current-heading-100").unwrap();
+    app.wheel("id:notebook", Point::new(px(0.0), px(500.0)))
+        .unwrap();
+    app.wait_for("id:current-heading-101").unwrap();
+    assert!(app.shows("Cell 101 of 101"));
+}
+
+#[test]
+fn long_outline_reveals_the_current_item_and_a_heading_inside_a_recycled_cell() {
+    let mut app = launch(Root::of::<LongOutline>());
+    app.set_viewport(Size::new(px(760.0), px(420.0))).unwrap();
+    app.press_key("shift+g").unwrap();
+    app.wait_for("id:cell-101").unwrap();
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-101").unwrap();
+    let y = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds.origin.y;
+    assert!(y(&app, "id:heading-101") < y(&app, "id:contents"));
+    app.press("id:heading-101").unwrap();
+    app.idle(Duration::from_millis(50)).unwrap();
+    let target = y(&app, "text:Final details");
+    assert!(
+        target >= y(&app, "id:notebook") && target < y(&app, "id:contents"),
+        "{target:?}"
+    );
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-101").unwrap();
+    assert!(y(&app, "id:heading-101") < y(&app, "id:contents"));
+    app.press_key("escape").unwrap();
+    app.press_key("g").unwrap();
+    app.wait_for("id:cell-1").unwrap();
+    assert_eq!(app.screen().count("id:cell-101").unwrap(), 0);
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-0").unwrap();
+    app.wheel("id:contents-list", Point::new(px(0.0), px(4200.0)))
+        .unwrap();
+    app.wait_for("id:heading-101").unwrap();
+    app.press("id:heading-101").unwrap();
+    app.wait_for("id:cell-101").unwrap();
+    app.idle(Duration::from_millis(50)).unwrap();
+    let target = y(&app, "text:Final details");
+    assert!(
+        target >= y(&app, "id:notebook") && target < y(&app, "id:contents"),
+        "{target:?}"
+    );
+}
+
 fn launch(root: Root) -> Headless {
     let mut config = EngineConfig::new(root.tokens(super::tokens()));
     config.viewport = nsh_core::prelude::Size::new(px(980.0), px(780.0));
@@ -1835,6 +2019,26 @@ fn invalid_images_fall_back_to_text_after_background_validation() {
 }
 
 #[test]
+fn copy_output_includes_unmounted_lines() {
+    let mut app = start();
+    app.press("id:stream").unwrap();
+    app.wait_for("id:output-1").unwrap();
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("record-239"))
+    );
+    app.hover("id:copy-output").unwrap();
+    app.press("id:copy-output").unwrap();
+    let expected = numbered_lines(240);
+    app.wait_until("all lines copied", Duration::from_secs(2), |screen| {
+        screen.clipboard() == Some(expected.as_str())
+    })
+    .unwrap();
+}
+
+#[test]
 fn long_output_recycles_blocks_on_the_notebook_scroll_axis() {
     let mut app = start();
     app.press("id:stream").unwrap();
@@ -2242,6 +2446,16 @@ fn inline_table_scrolls_and_expands_without_losing_the_column_or_the_output() {
     app.wait_for("id:inline-table").unwrap();
     assert!(app.shows("row-7") && app.shows("col5"));
     assert!(!app.shows("row-8") && !app.shows("col29") && !app.shows("fallback text"));
+    app.hover("id:copy-output").unwrap();
+    app.press("id:copy-output").unwrap();
+    app.wait_until("table copied", Duration::from_secs(2), |screen| {
+        screen.clipboard().is_some()
+    })
+    .unwrap();
+    let copied = app.screen().clipboard().unwrap();
+    assert!(copied.starts_with("col0\tcol1\t"));
+    assert_eq!(copied.lines().count(), 2001);
+    assert!(copied.ends_with("\tlast-1999"));
     let bounds = |app: &Headless, selector| app.screen().layout(selector).unwrap().unwrap().bounds;
     let before = bounds(&app, "id:inline-table");
     app.wait_for("id:table-right").unwrap();

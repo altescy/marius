@@ -35,6 +35,9 @@ impl Session {
 
     pub fn show_palette(self) {
         if !self.server_open.get_untracked() {
+            if self.outline.floating() {
+                self.outline.open.set(false);
+            }
             self.palette
                 .update(|open| *open = open.is_none().then_some(Palette::Commands));
         }

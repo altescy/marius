@@ -71,32 +71,14 @@ impl Output {
         let raw = &self.0;
         match raw["output_type"].as_str() {
             Some("stream") => {
-                let text = preview(&raw["text"]).unwrap_or_default();
+                let text = plain_value(&raw["text"], PREVIEW_BYTES).unwrap_or_default();
                 if raw["name"] == "stderr" {
                     Display::Error(text)
                 } else {
                     Display::Text(text)
                 }
             }
-            Some("error") => {
-                if let Some(lines) = raw["traceback"]
-                    .as_array()
-                    .filter(|lines| !lines.is_empty())
-                {
-                    let trace = lines
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .enumerate()
-                        .flat_map(|(i, s)| (i > 0).then_some('\n').into_iter().chain(s.chars()));
-                    let text = plain(trace);
-                    if !text.is_empty() {
-                        return Display::Error(text);
-                    }
-                }
-                let name = raw["ename"].as_str().unwrap_or("Error");
-                let value = raw["evalue"].as_str().unwrap_or("");
-                Display::Error(plain(name.chars().chain(": ".chars()).chain(value.chars())))
-            }
+            Some("error") => Display::Error(self.error_text(PREVIEW_BYTES)),
             _ => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 for (mime, magic) in [
@@ -114,7 +96,7 @@ impl Output {
                         }
                     }
                 }
-                if let Some(text) = preview(&raw["data"]["text/plain"]) {
+                if let Some(text) = plain_value(&raw["data"]["text/plain"], PREVIEW_BYTES) {
                     return Display::Text(text);
                 }
                 let types = raw["data"]
@@ -125,15 +107,46 @@ impl Output {
             }
         }
     }
+
+    /// The complete plain-text representation, without terminal colors or preview limits.
+    pub fn full_text(&self) -> Option<String> {
+        let raw = &self.0;
+        match raw["output_type"].as_str() {
+            Some("stream") => plain_value(&raw["text"], usize::MAX),
+            Some("error") => Some(self.error_text(usize::MAX)),
+            _ => plain_value(&raw["data"]["text/plain"], usize::MAX),
+        }
+    }
+
+    fn error_text(&self, limit: usize) -> String {
+        let raw = &self.0;
+        if let Some(lines) = raw["traceback"]
+            .as_array()
+            .filter(|lines| !lines.is_empty())
+        {
+            let trace = lines
+                .iter()
+                .filter_map(Value::as_str)
+                .enumerate()
+                .flat_map(|(i, s)| (i > 0).then_some('\n').into_iter().chain(s.chars()));
+            let text = plain(trace, limit);
+            if !text.is_empty() {
+                return text;
+            }
+        }
+        let name = raw["ename"].as_str().unwrap_or("Error");
+        let value = raw["evalue"].as_str().unwrap_or("");
+        plain(name.chars().chain(": ".chars()).chain(value.chars()), limit)
+    }
 }
 
 const PREVIEW_BYTES: usize = 64_000;
 const TRUNCATED: &str = "\n… Output truncated in preview";
 
-fn preview(value: &Value) -> Option<String> {
+fn plain_value(value: &Value, limit: usize) -> Option<String> {
     match value {
         Value::String(text) => {
-            let end = text.floor_char_boundary(PREVIEW_BYTES.min(text.len()));
+            let end = text.floor_char_boundary(limit.min(text.len()));
             let prefix = &text[..end];
             if !prefix.as_bytes().contains(&0x1b) {
                 let mut text_out = prefix.to_owned();
@@ -142,23 +155,24 @@ fn preview(value: &Value) -> Option<String> {
                 }
                 Some(text_out)
             } else {
-                Some(plain(text.chars()))
+                Some(plain(text.chars(), limit))
             }
         }
         Value::Array(lines) => Some(plain(
             lines.iter().filter_map(Value::as_str).flat_map(str::chars),
+            limit,
         )),
         _ => None,
     }
 }
 
-fn plain(chars: impl Iterator<Item = char>) -> String {
+fn plain(chars: impl Iterator<Item = char>, limit: usize) -> String {
     let mut chars = chars.peekable();
     let mut result = String::new();
     while let Some(c) = chars.next() {
         if c == '\x1b' && chars.next_if_eq(&'[').is_some() {
             chars.find(|c| ('@'..='~').contains(c));
-        } else if result.len() + c.len_utf8() > PREVIEW_BYTES {
+        } else if result.len() + c.len_utf8() > limit {
             result.push_str(TRUNCATED);
             break;
         } else {
@@ -193,6 +207,23 @@ mod tests {
     }
 
     #[test]
+    fn full_text_preserves_multiline_results_and_removes_traceback_colors() {
+        let result = Output::new(json!({
+            "output_type": "execute_result",
+            "data": {"text/plain": ["first\n", "日本語\n"]}
+        }));
+        assert_eq!(result.full_text().as_deref(), Some("first\n日本語\n"));
+        let error = Output::new(json!({
+            "output_type": "error",
+            "traceback": ["Traceback", "\u{1b}[31mValueError\u{1b}[0m: bad value"]
+        }));
+        assert_eq!(
+            error.full_text().as_deref(),
+            Some("Traceback\nValueError: bad value")
+        );
+    }
+
+    #[test]
     fn preview_limits_respect_utf8_and_never_change_stored_output() {
         let long = format!("{}🪐", "x".repeat(PREVIEW_BYTES - 1));
         let output = Output::new(json!({"output_type":"stream","name":"stdout","text":long}));
@@ -201,12 +232,15 @@ mod tests {
         };
         assert!(text.ends_with(TRUNCATED));
         assert_eq!(output.0["text"], long);
+        assert_eq!(output.full_text().unwrap(), long);
         assert_eq!(
-            preview(&json!(["\u{1b}[3", "1mred", "\u{1b}[0m"])).unwrap(),
+            plain_value(&json!(["\u{1b}[3", "1mred", "\u{1b}[0m"]), PREVIEW_BYTES).unwrap(),
             "red"
         );
         assert_eq!(
-            preview(&json!("x".repeat(PREVIEW_BYTES))).unwrap().len(),
+            plain_value(&json!("x".repeat(PREVIEW_BYTES)), PREVIEW_BYTES)
+                .unwrap()
+                .len(),
             PREVIEW_BYTES
         );
     }

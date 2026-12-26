@@ -243,6 +243,11 @@ const ACTIONS: &[Action] = &[
         toolbar::cell_menu,
     ),
     (
+        PaletteOnly,
+        |_| navigation("contents", "Table of contents").keywords(["toc", "outline", "headings"]),
+        Session::toggle_outline,
+    ),
+    (
         Command(&["up", "k"]),
         |s| navigation("previous", "Select previous cell").disabled(s.selected.get() == 0),
         |s| s.step(-1),
@@ -465,6 +470,10 @@ impl Session {
                 self.server_open.set(false);
             } else if self.palette.get_untracked().is_some() {
                 self.palette.set(None);
+            } else if self.outline.floating()
+                || (!self.editing.get_untracked() && self.outline.open.get_untracked())
+            {
+                self.outline.open.set(false);
             } else {
                 self.editing.set(false);
             }
@@ -477,6 +486,10 @@ impl Session {
                 on_key_with(key, always, move |_| self.show_palette());
             }
             if self.palette.get().is_some() {
+                return;
+            }
+            if self.outline.floating() {
+                self.bind_outline_keys();
                 return;
             }
             let navigation = KeyOptions {

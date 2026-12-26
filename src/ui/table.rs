@@ -6,7 +6,7 @@ use super::{
     toolbar::{button, control},
 };
 use marius::notebook::{Output, Table, TablePreview};
-use nsh_core::element::input;
+use nsh_core::element::{Cursor, input};
 use nsh_core::{ListViewport, element::desktop, prelude::*};
 use std::sync::Arc;
 
@@ -177,12 +177,17 @@ pub(super) fn render(table: Arc<Table>) -> impl IntoElement {
                                 .border_color(theme::BORDER)
                                 .children(range().map(move |c| {
                                     let value = table.with(|t| t.rows[r][c].clone());
-                                    view().flex_1().p(px(8.0)).child(
-                                        text(value)
-                                            .text_color(theme::TEXT)
-                                            .text_size(px(13.0))
-                                            .truncate(),
-                                    )
+                                    view()
+                                        .selectable(true)
+                                        .cursor(Cursor::Text)
+                                        .flex_1()
+                                        .p(px(8.0))
+                                        .child(
+                                            text(value)
+                                                .text_color(theme::TEXT)
+                                                .text_size(px(13.0))
+                                                .truncate(),
+                                        )
                                 }))
                         })
                     })
@@ -225,7 +230,7 @@ pub(super) fn inline(row: Row, index: usize, output: Output) -> impl IntoElement
                     .child(super::output::fallback(&output));
             };
             let (rows, columns) = data.dimensions();
-            let table = stored(data);
+            let table = stored(Arc::new(data));
             let initial = rows.min(PREVIEW_ROWS);
             let shown = computed(move || {
                 row.table_rows
@@ -246,7 +251,14 @@ pub(super) fn inline(row: Row, index: usize, output: Output) -> impl IntoElement
             view()
                 .gap(px(3.0))
                 .child(truncation_notice(table.with(|t| t.original_shape())))
-                .child(table_view)
+                .child(super::output::with_copy(
+                    table_view,
+                    "Copy table",
+                    move || {
+                        let data = table.get();
+                        super::output::copy_text(move || tab_separated(&data));
+                    },
+                ))
                 .child(
                     view()
                         .flex_row()
@@ -288,12 +300,54 @@ pub(super) fn inline(row: Row, index: usize, output: Output) -> impl IntoElement
     .otherwise(|| view().h(px(32.0)))
 }
 
+fn tab_separated(table: &TablePreview) -> String {
+    let (rows, columns) = table.dimensions();
+    let mut text = String::new();
+    for row in 0..=rows {
+        if row > 0 {
+            text.push('\n');
+        }
+        for col in 0..columns {
+            if col > 0 {
+                text.push('\t');
+            }
+            let field = if row == 0 {
+                table.heading(col).into()
+            } else {
+                table.value(row - 1, col)
+            };
+            if field.contains(['\t', '\n', '\r', '"']) {
+                text.push('"');
+                text.push_str(&field.replace('"', "\"\""));
+                text.push('"');
+            } else {
+                text.push_str(&field);
+            }
+        }
+    }
+    text
+}
+
 fn numeric(table: &TablePreview, column: usize) -> bool {
     let sample = table.dimensions().0.min(PREVIEW_ROWS);
     sample > 0 && (0..sample).all(|r| table.value(r, column).parse::<f64>().is_ok())
 }
 
-fn grid(table: Stored<TablePreview>, shown: Memo<usize>) -> (View, impl IntoElement) {
+#[test]
+fn table_copy_quotes_embedded_tabs_newlines_and_quotes() {
+    let output = Output::new(serde_json::json!({
+        "data": {"application/vnd.dataresource+json": {
+            "schema": {"fields": [{"name": "name"}, {"name": "note"}]},
+            "data": [{"name": "a\tb", "note": "line\n\"two\""}, {"name": "c"}]
+        }}
+    }));
+    assert_eq!(
+        tab_separated(&output.table_preview().unwrap()),
+        "name\tnote\n\"a\tb\"\t\"line\n\"\"two\"\"\"\nc\t"
+    );
+}
+
+fn grid(table: Stored<Arc<TablePreview>>, shown: Memo<usize>) -> (View, impl IntoElement) {
     let (_, columns) = table.with(|t| t.dimensions());
     let named_index = table.with(|t| t.has_named_index());
     let pinned = columns > 1
@@ -385,7 +439,7 @@ fn grid(table: Stored<TablePreview>, shown: Memo<usize>) -> (View, impl IntoElem
 
 // Each horizontal item owns its heading and values. The notebook supplies
 // the vertical viewport, so tall tables never capture vertical scrolling.
-fn column(table: Stored<TablePreview>, shown: Memo<usize>, col: usize, width: f32) -> View {
+fn column(table: Stored<Arc<TablePreview>>, shown: Memo<usize>, col: usize, width: f32) -> View {
     let right = table.with(|t| numeric(t, col));
     view()
         .w(px(width))
@@ -410,6 +464,8 @@ fn cell(value: &str, header: bool, number: bool) -> View {
         value.to_owned()
     };
     view()
+        .selectable(true)
+        .cursor(Cursor::Text)
         .w_full()
         .h(px(ROW_HEIGHT))
         .justify_center()

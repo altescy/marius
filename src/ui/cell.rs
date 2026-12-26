@@ -104,6 +104,7 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
                                     selected.get()
                                         && session.editing.get()
                                         && session.palette.get().is_none()
+                                        && !session.outline.floating()
                                         && !session.server_open.get()
                                 },
                                 move || super::editor::render(session, row, click.replace(None)),
@@ -310,6 +311,79 @@ fn indicator(id: CellId, state: Activity) -> impl IntoElement {
         .child(icon.draw(15.0, color))
 }
 
+fn markdown_options() -> MarkdownOptions {
+    MarkdownOptions {
+        html: false,
+        images: false,
+        links: false,
+        ..Default::default()
+    }
+}
+
+pub(super) fn parse_markdown(source: &str) -> text_view::Document {
+    text_view::Parser::new()
+        .options(markdown_options())
+        .markdown(source)
+}
+
+fn markdown(session: Session, id: CellId, at: Position, source: &str) -> View {
+    // A virtual list scrolls by item and offset. Keep references and footnotes
+    // resolved across the whole cell, then measure each section within the item.
+    let doc = parse_markdown(source);
+    let mut sections = Vec::new();
+    let mut start = 0;
+    let mut section = text_view::Document::default();
+    for (i, block) in doc.blocks.into_iter().enumerate() {
+        if i > 0 && matches!(block, text_view::Block::Heading { .. }) {
+            sections.push((start, std::mem::take(&mut section)));
+            start = i;
+        }
+        section.blocks.push(block);
+    }
+    section.footnotes = doc.footnotes;
+    sections.push((start, section));
+    let frame = element_ref();
+    let offsets = signal(vec![(0, px(0.0)); sections.len()]);
+    if sections.len() > 1 {
+        session.track_sections(id, frame, offsets);
+        effect(move || {
+            if let Some((cell, block)) = session.outline.pending.get()
+                && cell == id
+                && let Some(y) = offsets
+                    .with(|sections| sections.iter().find(|(i, _)| *i == block).map(|(_, y)| *y))
+            {
+                session.outline.pending.set(None);
+                session
+                    .list
+                    .scroll_to_index(at.index() as u32, Percentage(0.0), -y, false);
+            }
+        });
+    }
+    view()
+        .element_ref(&frame)
+        .gap(px(20.0))
+        .children(
+            sections
+                .into_iter()
+                .enumerate()
+                .map(|(i, (block, section))| {
+                    let preview = text_view()
+                        .document(section)
+                        .options(markdown_options())
+                        .text_color(theme::TEXT);
+                    if block == 0 {
+                        return preview.into_element();
+                    }
+                    view()
+                        .on_layout(move |bounds: &Bounds<Points>| {
+                            offsets.update(|v| v[i] = (block, bounds.origin.y));
+                        })
+                        .child(preview)
+                        .into_element()
+                }),
+        )
+}
+
 fn preview(
     session: Session,
     row: Row,
@@ -345,19 +419,10 @@ fn preview(
             if kind == Kind::Code {
                 return super::lines::code(source.as_str(), language(session, kind));
             }
-            let value = SharedString::from(std::sync::Arc::<str>::from(source.as_str()));
             if kind == Kind::Markdown {
-                text_view()
-                    .markdown(value)
-                    .options(MarkdownOptions {
-                        html: false,
-                        images: false,
-                        links: false,
-                        ..Default::default()
-                    })
-                    .text_color(theme::TEXT)
-                    .into_element()
+                markdown(session, row.id, at, &source).into_element()
             } else {
+                let value = SharedString::from(std::sync::Arc::<str>::from(source.as_str()));
                 super::lines::render(value, theme::TEXT, SOURCE_SIZE, SOURCE_HEIGHT)
             }
         }))

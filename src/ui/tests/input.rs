@@ -1,8 +1,92 @@
 use super::*;
 use crate::ui::App;
 
+#[test]
+fn outline_navigation_is_local_and_escape_restores_editing() {
+    let mut app = launch(Root::of::<OutlineNotebook>());
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("right").unwrap();
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-2").unwrap();
+    app.press_key("down").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("x").unwrap();
+    assert!(contains(&app, "#x Report"), "{:?}", app.screen().texts());
+    app.press_key("mod+z").unwrap();
+    app.press_key("mod+k").unwrap();
+    app.wait_for("id:palette").unwrap();
+    for key in ["t", "o", "c", "enter"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for("id:heading-2").unwrap();
+    for key in ["down", "ctrl+n", "enter"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for("id:cell-90").unwrap();
+    assert!(app.shows("Cell 90 of 120"));
+}
+
+#[test]
+fn pinned_outline_tracks_markdown_edits_type_changes_and_undo() {
+    let mut app = launch(Root::of::<App>());
+    app.press("id:contents").unwrap();
+    app.wait_for("id:contents-pin").unwrap();
+    app.press("id:contents-pin").unwrap();
+    app.wait_for("id:contents-sidebar").unwrap();
+    app.press_key("m").unwrap();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "# First").unwrap();
+    app.wait_for("id:heading-0").unwrap();
+    app.press_key("escape").unwrap();
+    app.press_key("shift+b").unwrap();
+    app.type_text("id:editor", "## Second").unwrap();
+    app.wait_for("id:heading-1").unwrap();
+    app.press_key("escape").unwrap();
+    app.press_key("alt+up").unwrap();
+    app.press("id:heading-0").unwrap();
+    assert!(app.shows("Cell 1 of 2"));
+    app.press_key("y").unwrap();
+    app.wait_for_gone("id:heading-1", Duration::from_secs(1))
+        .unwrap();
+    app.press("id:heading-0").unwrap();
+    assert!(app.shows("Cell 2 of 2"));
+    app.press_key("z").unwrap();
+    app.wait_for("id:heading-1").unwrap();
+    app.press_key("escape").unwrap();
+    assert_eq!(app.screen().count("id:contents-sidebar").unwrap(), 0);
+}
+
 fn contains(app: &Headless, text: &str) -> bool {
     app.screen().texts().iter().any(|v| v.contains(text))
+}
+
+#[test]
+fn selecting_output_copies_text_independently_of_the_editor() {
+    let mut app = start();
+    app.press("id:short").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("mod+a").unwrap();
+    let output = "text:record-000\nrecord-001";
+    // Headless starts a drag in the center. Select back to the start of line two.
+    let bounds = app.screen().layout(output).unwrap().unwrap().bounds;
+    app.drag(
+        output,
+        Point::new(bounds.size.width * -0.5, px(5.0)),
+        Default::default(),
+    )
+    .unwrap();
+    app.press_key("mod+c").unwrap();
+    assert_eq!(app.screen().clipboard(), Some("record-001"));
+    app.press_key("mod+a").unwrap();
+    app.press_key("mod+c").unwrap();
+    assert_eq!(app.screen().clipboard(), Some("record-000\nrecord-001"));
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("mod+c").unwrap();
+    assert_eq!(app.screen().clipboard(), Some("import math"));
 }
 
 #[test]

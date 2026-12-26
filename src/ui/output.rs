@@ -5,7 +5,10 @@ use super::{
     toolbar::{button, control},
 };
 use marius::notebook::{Display, Output};
-use nsh_core::prelude::*;
+use nsh_core::{
+    element::{self, ClipboardWrite, Cursor},
+    prelude::*,
+};
 
 const PAGE: usize = 24;
 
@@ -73,6 +76,16 @@ fn expanded(
     let start = move || page.get().unwrap_or_else(latest).min(latest()) * PAGE;
 
     view()
+        // Release the source editor before it can handle Copy for an output selection.
+        .on_touch(move |event: &nsh_core::TouchEvent| {
+            if event.phase == nsh_core::TouchPhase::Start
+                && let Some(index) = session
+                    .rows
+                    .with_untracked(|rows| rows.get_index_of(&row.id))
+            {
+                session.select(index, false);
+            }
+        })
         .px(px(12.0))
         .py(px(4.0))
         .gap(px(4.0))
@@ -155,6 +168,7 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
 pub(super) fn fallback(output: &Output) -> AnyElement {
     let data = &output.0["data"];
     if !data["image/png"].is_null() || !data["image/jpeg"].is_null() {
+        let source = output.clone();
         let output = output.clone();
         let preview = signal(None);
         spawn(async move {
@@ -166,12 +180,46 @@ pub(super) fn fallback(output: &Output) -> AnyElement {
             preview.set(Some(content));
         });
         return dynamic(move || match preview.get() {
-            Some(content) => content.render(),
+            Some(content) => content.render(&source),
             None => view().h(px(48.0)).into_element(),
         })
         .into_element();
     }
-    Preview::new(output).render()
+    Preview::new(output).render(output)
+}
+
+pub(super) fn with_copy(
+    content: impl IntoElement,
+    label: &'static str,
+    copy: impl Fn() + 'static,
+) -> View {
+    // Keep the button in the right margin so it never covers selectable text.
+    view()
+        .group()
+        .mr(px(-28.0))
+        .pr(px(28.0))
+        .child(content)
+        .child(
+            control("copy-output", label, copy)
+                .absolute()
+                .right(px(0.0))
+                .top(px(0.0))
+                .size(px(21.0))
+                .opacity(0.0)
+                .group_hover(|s| s.opacity(1.0))
+                .child(Icon::Copy.draw(15.0, theme::TEXT_SECONDARY)),
+        )
+}
+
+pub(super) fn copy_text(prepare: impl FnOnce() -> String + Send + 'static) {
+    spawn(async move {
+        if let Ok(text) = blocking(prepare).await
+            && element::set_clipboard_text(text).await != ClipboardWrite::Failed
+        {
+            return;
+        }
+        super::files::message("Could not copy the output to the clipboard.");
+    });
 }
 
 #[derive(Clone, PartialEq)]
@@ -195,10 +243,26 @@ impl Preview {
         }
     }
 
-    fn render(self) -> AnyElement {
+    fn render(self, output: &Output) -> AnyElement {
         match self {
-            Self::Image(src, size) => super::image_view::preview(src, size).into_element(),
-            Self::Text(value, color) => super::lines::render(value, color, 13.0, 19.0),
+            Self::Image(src, size) => with_copy(
+                super::image_view::preview(src.clone(), size),
+                "Copy image",
+                move || element::set_clipboard_image(src.to_string()),
+            ),
+            Self::Text(value, color) => {
+                let output = output.clone();
+                let content = view()
+                    .selectable(true)
+                    .cursor(Cursor::Text)
+                    .child(super::lines::render(value.clone(), color, 13.0, 19.0));
+                with_copy(content, "Copy full output", move || {
+                    let output = output.clone();
+                    let value = value.clone();
+                    copy_text(move || output.full_text().unwrap_or_else(|| value.to_string()));
+                })
+            }
         }
+        .into_element()
     }
 }
