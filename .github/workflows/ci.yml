@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GTK 4
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: packaging/editor-tools.txt
+      - name: Stage editor tools
+        shell: bash
+        run: |
+          # rust-cache can restore empty .dist-info directories that uv treats as installed.
+          rm -rf target/editor-tools
+          uv pip install --no-config --only-binary :all: --no-deps \
+            --target target/editor-tools -r packaging/editor-tools.txt
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            target/editor-tools/bin/ty --version
+            target/editor-tools/bin/ruff --version
+          fi
+      - name: Check formatting and lint
+        if: runner.os == 'macOS'
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked
+      - run: cargo test --locked
+      - name: Test Python and Jupyter integration
+        if: runner.os == 'Linux'
+        run: |
+          # Keep the virtual environment out of the Rust target cache.
+          venv="$RUNNER_TEMP/integration"
+          uv venv --no-project --python 3.12 "$venv"
+          export MARIUS_TEST_PYTHON="$venv/bin/python"
+          uv pip install --python "$MARIUS_TEST_PYTHON" -r packaging/editor-tools.txt \
+            ipykernel matplotlib nbformat pandas plotly ipywidgets jupyter-server
+          cargo test --locked -- --ignored --test-threads=1 --skip analysis_timings --skip configured_checkers

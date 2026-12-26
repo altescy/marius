@@ -8,6 +8,22 @@ Combine code and Markdown in one notebook and run cells with a local or
 remote Jupyter kernel. You can sort and filter tables, zoom in on figures
 and interact with Plotly charts and widgets.
 
+## Install on macOS
+
+Starting with the first [release](https://github.com/altescy/marius/releases),
+install Marius on macOS 14 or later (Apple Silicon or Intel) with Homebrew.
+
+```sh
+brew tap altescy/marius https://github.com/altescy/marius
+brew install --cask altescy/marius/marius
+```
+
+To update, run `brew upgrade --cask altescy/marius/marius`.
+
+Releases use an ad hoc signature and are not notarized by Apple. macOS may
+block the first launch. If you trust the download, follow
+[Apple's instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445).
+
 ## Get started
 
 1. Launch Marius or [run it from source](docs/build.md).

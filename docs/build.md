@@ -42,3 +42,31 @@ You can then open notebooks from Finder using **Open With**.
 See the [user guide](guide.md) to run your first cell. For development,
 see the [design principles](../ARCHITECTURE.md) and
 [development and test instructions](../AGENTS.md).
+
+## Release on macOS
+
+Before the first release, make `altescy/marius` public so Homebrew can
+fetch the tap and archives. The release workflow uses the built-in
+`GITHUB_TOKEN` to publish releases and push the generated cask to `main`.
+Check that your branch rules allow this push.
+
+1. Set the stable version in `Cargo.toml`, update `Cargo.lock` with
+   `cargo check`, and merge the changes into `main`. The macOS build
+   reads both bundle version fields from Cargo.
+2. Tag the release commit on `main` and push the tag. For example, for
+   version `0.1.0` run `git tag v0.1.0` and `git push origin v0.1.0`.
+3. Check the [Release workflow](../.github/workflows/release.yml). It runs
+   CI and builds separate Apple Silicon and Intel archives. The tag must
+   match the Cargo version. Once all checks pass, the workflow creates the
+   GitHub release with both ZIPs and updates `Casks/marius.rb` on `main`
+   with their SHA-256 digests.
+
+If the cask push fails, rerun just the failed job. If branch protection
+requires a pull request, run the following on a branch based on the latest
+`main` and submit the generated cask for review.
+
+```sh
+tag=v0.1.0
+gh api "repos/altescy/marius/releases/tags/$tag" | ruby packaging/macos/update-cask.rb "$tag"
+ruby -c Casks/marius.rb
+```
