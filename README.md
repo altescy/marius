@@ -42,3 +42,7 @@ then click **Change All**.
    **Shift+Enter**. Only run code you trust.
 
 The [user guide](docs/guide.md) covers setup, shortcuts and viewing results.
+
+## License
+
+Marius is licensed under the [MIT License](LICENSE).

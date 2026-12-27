@@ -11,6 +11,7 @@ target="${CARGO_TARGET_DIR:-target}"
 contents="$target/Marius.app/Contents"
 iconset="$target/Marius.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Helpers" "$iconset"
+cp LICENSE "$contents/Resources/LICENSE"
 
 tools="$target/editor-tools"
 uv pip install --no-config --only-binary :all: --no-deps --target "$tools" -r packaging/editor-tools.txt
