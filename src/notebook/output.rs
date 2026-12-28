@@ -1,5 +1,7 @@
+mod media;
+
 use serde_json::Value;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output(pub Arc<Value>);
@@ -59,6 +61,23 @@ pub enum Display {
     Text(String),
     Error(String),
     Image(String),
+    Mp4(Vec<u8>),
+    QuickTime(Vec<u8>),
+    WebM(Vec<u8>),
+    WebMAudio(Vec<u8>),
+    M4a(Vec<u8>, Option<Duration>),
+    Aac(Vec<u8>, Duration),
+    Wav(Vec<u8>),
+    Aiff(Vec<u8>),
+    Au(Vec<u8>),
+    Caf(Vec<u8>),
+    Mp3(Vec<u8>),
+    Flac(Vec<u8>),
+    Ogg(Vec<u8>),
+    Latex(String),
+    Markdown(String),
+    Html(String),
+    Json,
 }
 
 impl Output {
@@ -67,7 +86,7 @@ impl Output {
     }
 
     /// Inspect decoded image bytes once, falling back to other MIME types if rejected.
-    pub fn display_with_image_check(&self, mut accept: impl FnMut(&[u8]) -> bool) -> Display {
+    pub fn display_with_image_check(&self, accept: impl FnMut(&[u8]) -> bool) -> Display {
         let raw = &self.0;
         match raw["output_type"].as_str() {
             Some("stream") => {
@@ -80,32 +99,44 @@ impl Output {
             }
             Some("error") => Display::Error(self.error_text(PREVIEW_BYTES)),
             _ => {
-                use base64::{Engine, engine::general_purpose::STANDARD};
-                for (mime, magic) in [
-                    ("image/png", &b"\x89PNG\r\n\x1a\n"[..]),
-                    ("image/jpeg", &b"\xff\xd8\xff"[..]),
-                ] {
-                    if let Some(mut data) = multiline(&raw["data"][mime]) {
-                        data.retain(|c| !c.is_ascii_whitespace());
-                        if data.len() <= 32 * 1024 * 1024
-                            && STANDARD
-                                .decode(&data)
-                                .is_ok_and(|bytes| bytes.starts_with(magic) && accept(&bytes))
-                        {
-                            return Display::Image(format!("data:{mime};base64,{data}"));
-                        }
-                    }
+                if let Some(display) = self.embedded_media(accept) {
+                    return display;
                 }
-                if let Some(text) = plain_value(&raw["data"]["text/plain"], PREVIEW_BYTES) {
-                    return Display::Text(text);
+                if let Some(source) = rich_source(&raw["data"]["text/latex"]) {
+                    return Display::Latex(source);
                 }
-                let types = raw["data"]
-                    .as_object()
-                    .map(|data| data.keys().cloned().collect::<Vec<_>>().join(", "))
-                    .unwrap_or_default();
-                Display::Text(format!("Unsupported output ({types})"))
+                if let Some(source) = rich_source(&raw["data"]["text/markdown"]) {
+                    return Display::Markdown(source);
+                }
+                if let Some(display) = media::ipython_media(&raw["data"]["text/html"]) {
+                    return display;
+                }
+                if let Some(source) = rich_source(&raw["data"]["text/html"]) {
+                    return Display::Html(source);
+                }
+                // A JSON null is a result too. Indexing alone cannot distinguish it from absence.
+                if raw["data"].get("application/json").is_some() {
+                    return Display::Json;
+                }
+                Display::Text(self.text_preview())
             }
         }
+    }
+
+    /// Bounded text for a MIME bundle whose rich content cannot be displayed.
+    pub fn text_preview(&self) -> String {
+        let data = &self.0["data"];
+        if let Some(text) = text_fallback(data, PREVIEW_BYTES) {
+            return text;
+        }
+        if !data["text/html"].is_null() {
+            return "No static HTML preview available.".into();
+        }
+        let types = data
+            .as_object()
+            .map(|data| data.keys().cloned().collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        format!("Unsupported output ({types})")
     }
 
     /// The complete plain-text representation, without terminal colors or preview limits.
@@ -114,7 +145,13 @@ impl Output {
         match raw["output_type"].as_str() {
             Some("stream") => plain_value(&raw["text"], usize::MAX),
             Some("error") => Some(self.error_text(usize::MAX)),
-            _ => plain_value(&raw["data"]["text/plain"], usize::MAX),
+            _ => text_fallback(&raw["data"], usize::MAX)
+                .or_else(|| multiline(&raw["data"]["text/html"]))
+                .or_else(|| {
+                    raw["data"]
+                        .get("application/json")
+                        .map(|value| format!("{value:#}"))
+                }),
         }
     }
 
@@ -142,6 +179,31 @@ impl Output {
 
 const PREVIEW_BYTES: usize = 64_000;
 const TRUNCATED: &str = "\n… Output truncated in preview";
+
+// Only parse complete documents. Check the size before joining notebook lines.
+fn rich_source(value: &Value) -> Option<String> {
+    bounded_multiline(value, PREVIEW_BYTES).filter(|s| !s.trim().is_empty())
+}
+
+fn bounded_multiline(value: &Value, limit: usize) -> Option<String> {
+    match value {
+        Value::String(s) if s.len() <= limit => {}
+        Value::Array(lines) => {
+            let mut remaining = limit;
+            for line in lines {
+                remaining = remaining.checked_sub(line.as_str()?.len())?;
+            }
+        }
+        _ => return None,
+    }
+    multiline(value)
+}
+
+fn text_fallback(data: &Value, limit: usize) -> Option<String> {
+    ["text/plain", "text/latex", "text/markdown"]
+        .into_iter()
+        .find_map(|mime| plain_value(&data[mime], limit))
+}
 
 fn plain_value(value: &Value, limit: usize) -> Option<String> {
     match value {
@@ -186,6 +248,74 @@ fn plain(chars: impl Iterator<Item = char>, limit: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn json_results_distinguish_null_from_absence_and_preserve_numbers() {
+        for value in [
+            "null",
+            "true",
+            r#""hello""#,
+            "18446744073709551617",
+            "0.1234567890123456789",
+        ] {
+            let output = Output::new(
+                serde_json::from_str(&format!(r#"{{"data":{{"application/json":{value}}}}}"#))
+                    .unwrap(),
+            );
+            assert_eq!(output.display(), Display::Json);
+            assert_eq!(output.full_text().as_deref(), Some(value));
+        }
+        let plain = Output::new(json!({"data":{"text/plain":"null"}}));
+        assert_eq!(plain.display(), Display::Text("null".into()));
+    }
+
+    #[test]
+    fn latex_precedes_plain_text_but_keeps_the_original_bundle() {
+        let output = Output::new(json!({"data": {
+            "text/latex": ["$$\n", "x^2\n", "$$"], "text/plain": "x**2"
+        }}));
+        assert_eq!(output.display(), Display::Latex("$$\nx^2\n$$".into()));
+        assert_eq!(output.full_text().as_deref(), Some("x**2"));
+        assert_eq!(output.0["data"]["text/latex"][1], "x^2\n");
+    }
+
+    #[test]
+    fn html_preview_preserves_the_bundle_and_never_shows_partial_markup() {
+        let html = ["<b>一</b>\n", "<p>二</p>"];
+        let output = Output::new(json!({"data":{"text/html":html,"text/plain":"fallback"}}));
+        assert_eq!(output.display(), Display::Html(html.concat()));
+        assert_eq!(output.text_preview(), "fallback");
+        assert_eq!(output.0["data"]["text/html"], json!(html));
+
+        let large = format!("<p>{}</p>", "x".repeat(PREVIEW_BYTES));
+        let output = Output::new(json!({"data":{"text/html":large}}));
+        assert!(matches!(output.display(), Display::Text(text) if !text.contains("<p>")));
+        assert_eq!(output.full_text().as_deref(), Some(large.as_str()));
+    }
+
+    #[test]
+    fn markdown_precedes_plain_text_and_leaves_streams_literal() {
+        let source = "**Result** $x^2$";
+        let output = Output::new(json!({"data":{"text/markdown":source, "text/plain":"result"}}));
+        assert_eq!(output.display(), Display::Markdown(source.into()));
+        assert_eq!(output.full_text().as_deref(), Some("result"));
+        let stream = Output::new(json!({"output_type":"stream", "text":source}));
+        assert_eq!(stream.display(), Display::Text(source.into()));
+    }
+
+    #[test]
+    fn incomplete_or_empty_rich_output_falls_back_to_text() {
+        let source = "x".repeat(PREVIEW_BYTES + 1);
+        for mime in ["text/latex", "text/markdown"] {
+            let output = Output::new(json!({"data":{(mime):source}}));
+            assert!(matches!(output.display(), Display::Text(s) if s.ends_with(TRUNCATED)));
+            assert_eq!(output.full_text().as_deref(), Some(source.as_str()));
+            for value in [json!(["x", &source[1..]]), json!("  "), json!(["x", 42])] {
+                let output = Output::new(json!({"data":{(mime):value,"text/plain":"result"}}));
+                assert_eq!(output.display(), Display::Text("result".into()));
+            }
+        }
+    }
 
     #[test]
     fn display_update_keeps_result_count_and_previous_snapshot() {

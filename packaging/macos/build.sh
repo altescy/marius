@@ -12,6 +12,7 @@ contents="$target/Marius.app/Contents"
 iconset="$target/Marius.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Helpers" "$iconset"
 cp LICENSE "$contents/Resources/LICENSE"
+cp packaging/katex.LICENSE.txt "$contents/Resources/katex-LICENSE"
 
 tools="$target/editor-tools"
 uv pip install --no-config --only-binary :all: --no-deps --target "$tools" -r packaging/editor-tools.txt

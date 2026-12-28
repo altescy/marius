@@ -1,14 +1,23 @@
+mod audio;
+mod json;
+mod web_media;
+
 use super::{
+    cell,
     icons::Icon,
     session::{Row, Session},
     theme,
     toolbar::{button, control},
 };
-use marius::notebook::{Display, Output};
+use marius::notebook::{Display, Output, multiline};
+use nsh_base::text_view;
 use nsh_core::{
     element::{self, ClipboardWrite, Cursor},
+    image::Natural,
     prelude::*,
 };
+use std::{io::Write, sync::Arc, time::Duration};
+use tempfile::TempPath;
 
 const PAGE: usize = 24;
 
@@ -157,8 +166,11 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
         move || super::plot::open(plot.clone()),
     )));
     if !data["text/plain"].is_null()
-        || !data["image/png"].is_null()
-        || !data["image/jpeg"].is_null()
+        || !data["text/latex"].is_null()
+        || !data["text/markdown"].is_null()
+        || data.get("application/json").is_some()
+        || output.has_audio_or_video()
+        || output.has_image()
     {
         content = content.child(fallback(output));
     }
@@ -166,16 +178,17 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
 }
 
 pub(super) fn fallback(output: &Output) -> AnyElement {
+    // Decode and stage media and build HTML documents off the UI thread.
     let data = &output.0["data"];
-    if !data["image/png"].is_null() || !data["image/jpeg"].is_null() {
+    if output.has_image() || output.has_audio_or_video() || !data["text/html"].is_null() {
         let source = output.clone();
         let output = output.clone();
-        let preview = signal(None);
+        let preview = signal_with(None, SignalEquals::Never);
         spawn(async move {
             let content = blocking(move || Preview::new(&output))
                 .await
                 .unwrap_or_else(|_| {
-                    Preview::Text("Could not load the image.".into(), theme::ERROR)
+                    Preview::Text("Could not preview the output.".into(), theme::ERROR)
                 });
             preview.set(Some(content));
         });
@@ -222,22 +235,150 @@ pub(super) fn copy_text(prepare: impl FnOnce() -> String + Send + 'static) {
     });
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 enum Preview {
-    Image(SharedString, Size<DevicePixels>),
+    Image(SharedString, Natural),
+    Video(Arc<TempPath>),
+    Audio(Arc<TempPath>, Option<Duration>),
+    WebMedia(web_media::Format, Arc<[u8]>),
+    Document(text_view::Document, SharedString, &'static str),
+    Json,
     Text(SharedString, AdaptiveColor),
 }
 
+// Native players need a seekable file. The preview signal owns its lifetime,
+// so folding, recycling or replacing the output releases the file.
+fn stage_media(bytes: &[u8], suffix: &str) -> std::io::Result<TempPath> {
+    let mut file = tempfile::Builder::new().suffix(suffix).tempfile()?;
+    file.write_all(bytes)?;
+    Ok(file.into_temp_path())
+}
+
+fn player(path: &std::path::Path) -> View {
+    let failed = signal(false);
+    let ratio = signal(16.0_f32 / 9.0);
+    let url = url::Url::from_file_path(path).expect("absolute temporary file path");
+    view()
+        .self_center()
+        .w_full()
+        .max_w(move || px(800.0_f32.min(600.0 * ratio.get())))
+        .child(
+            when(
+                move || failed.get(),
+                || {
+                    text("Could not play this video. Check the file and installed codecs.")
+                        .text_color(theme::ERROR)
+                },
+            )
+            .otherwise(move || {
+                video(url.to_string())
+                    .test_id("output-video")
+                    .label("Video output")
+                    .controls(true)
+                    .paused(true)
+                    .w_full()
+                    .aspect_ratio(move || ratio.get())
+                    .on_load(move |info: &VideoInfo| {
+                        let size = info.size;
+                        if size.width.0 > 0 && size.height.0 > 0 {
+                            ratio.set((size.width.0 as f32 / size.height.0 as f32).clamp(0.5, 3.0));
+                        }
+                    })
+                    .on_error(move |_: &str| failed.set(true))
+            }),
+        )
+}
+
+fn formula_body(source: &str) -> &str {
+    let source = source.trim();
+    for (open, close) in [("$$", "$$"), ("$", "$"), (r"\[", r"\]"), (r"\(", r"\)")] {
+        if let Some(body) = source
+            .strip_prefix(open)
+            .and_then(|s| s.strip_suffix(close))
+        {
+            return body.trim();
+        }
+    }
+    source
+}
+
 impl Preview {
+    fn video(bytes: &[u8], suffix: &str) -> Self {
+        match stage_media(bytes, suffix) {
+            Ok(path) => Self::Video(Arc::new(path)),
+            Err(_) => Self::Text(
+                "Could not prepare the video for playback.".into(),
+                theme::ERROR,
+            ),
+        }
+    }
+
+    fn audio(bytes: &[u8], suffix: &str, duration: Option<Duration>) -> Self {
+        match stage_media(bytes, suffix) {
+            Ok(path) => Self::Audio(Arc::new(path), duration),
+            Err(_) => Self::Text(
+                "Could not prepare the audio for playback.".into(),
+                theme::ERROR,
+            ),
+        }
+    }
+
     fn new(output: &Output) -> Self {
         let mut dimensions = None;
         let display = output.display_with_image_check(|bytes| {
-            dimensions =
-                nsh_core::picker::image_size(bytes).filter(|s| s.width.0 > 0 && s.height.0 > 0);
+            dimensions = Natural::of(bytes);
             dimensions.is_some()
         });
         match display {
             Display::Image(src) => Self::Image(src.into(), dimensions.expect("accepted image")),
+            Display::WebM(bytes) => Self::WebMedia(web_media::Format::WebM, bytes.into()),
+            Display::WebMAudio(bytes) => Self::WebMedia(web_media::Format::WebMAudio, bytes.into()),
+            Display::Ogg(bytes) => Self::WebMedia(web_media::Format::Ogg, bytes.into()),
+            Display::M4a(bytes, duration) => Self::audio(&bytes, ".m4a", duration),
+            Display::Aac(bytes, duration) => Self::audio(&bytes, ".aac", Some(duration)),
+            Display::Wav(bytes) => Self::audio(&bytes, ".wav", None),
+            Display::Aiff(bytes) => {
+                let suffix = if &bytes[8..12] == b"AIFC" {
+                    ".aifc"
+                } else {
+                    ".aiff"
+                };
+                Self::audio(&bytes, suffix, None)
+            }
+            Display::Au(bytes) => Self::audio(&bytes, ".au", None),
+            Display::Caf(bytes) => Self::audio(&bytes, ".caf", None),
+            Display::Mp3(bytes) => Self::audio(&bytes, ".mp3", None),
+            Display::Flac(bytes) => {
+                #[cfg(target_os = "macos")]
+                let bytes = audio::pad_short_flac(bytes);
+                Self::audio(&bytes, ".flac", audio::flac_duration(&bytes))
+            }
+            Display::Mp4(bytes) => Self::video(&bytes, ".mp4"),
+            Display::QuickTime(bytes) => Self::video(&bytes, ".mov"),
+            Display::Latex(source) => {
+                let formula = text_view::Block::Math {
+                    tex: formula_body(&source).to_owned(),
+                };
+                Self::Document(
+                    text_view::Document::new(vec![formula]),
+                    source.into(),
+                    "Copy LaTeX",
+                )
+            }
+            Display::Markdown(source) => Self::Document(
+                cell::parse_markdown(&source),
+                source.into(),
+                "Copy Markdown",
+            ),
+            Display::Html(source) => {
+                // Read static content only. Never pass notebook HTML to a WebView.
+                let doc = cell::document_parser().html(&source);
+                if doc.blocks.is_empty() {
+                    return Self::Text(output.text_preview().into(), theme::TEXT);
+                }
+                Self::Document(doc, source.into(), "Copy HTML")
+            }
+            Display::Json => Self::Json,
             Display::Text(text) => Self::Text(text.into(), theme::TEXT),
             Display::Error(text) => Self::Text(text.into(), theme::ERROR),
         }
@@ -245,11 +386,47 @@ impl Preview {
 
     fn render(self, output: &Output) -> AnyElement {
         match self {
-            Self::Image(src, size) => with_copy(
-                super::image_view::preview(src.clone(), size),
-                "Copy image",
-                move || element::set_clipboard_image(src.to_string()),
-            ),
+            Self::Json => json::render(output),
+            Self::Video(path) => player(&path),
+            Self::Audio(path, length) => audio::player(&path, length),
+            Self::WebMedia(format, bytes) => web_media::player(format, bytes),
+            Self::Image(src, size) => {
+                let preview = super::image_view::preview(src.clone(), size.points(1.0));
+                match size {
+                    // These formats are not available on every native clipboard.
+                    Natural::Pixels(..)
+                        if src.starts_with("data:image/avif;")
+                            || src.starts_with("data:image/heic;") =>
+                    {
+                        with_copy(preview, "Copy image data URL", move || {
+                            let src = src.clone();
+                            copy_text(move || src.to_string());
+                        })
+                    }
+                    Natural::Pixels(..) => with_copy(preview, "Copy image", move || {
+                        let data = match src.strip_prefix("data:image/apng;") {
+                            Some(encoded) => format!("data:image/png;{encoded}"),
+                            None => src.to_string(),
+                        };
+                        element::set_clipboard_image(data)
+                    }),
+                    Natural::Vector(_) => {
+                        let output = output.clone();
+                        with_copy(preview, "Copy SVG source", move || {
+                            let output = output.clone();
+                            copy_text(move || {
+                                multiline(&output.0["data"]["image/svg+xml"]).unwrap_or_default()
+                            });
+                        })
+                    }
+                }
+            }
+            Self::Document(doc, source, label) => {
+                with_copy(cell::document_view(doc), label, move || {
+                    let source = source.clone();
+                    copy_text(move || source.to_string());
+                })
+            }
             Self::Text(value, color) => {
                 let output = output.clone();
                 let content = view()
