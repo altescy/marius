@@ -70,70 +70,124 @@ pub enum Display {
     Json,
 }
 
+enum Candidate {
+    Stream,
+    Error,
+    Media(media::Representation),
+    Latex,
+    Markdown,
+    Html,
+    Json,
+    Text,
+}
+
+/// A single pass over an immutable output. Only the requested representation
+/// is decoded, so callers can resume after a renderer rejects a valid header.
+pub struct DisplayCandidates {
+    output: Output,
+    remaining: std::vec::IntoIter<Candidate>,
+}
+
+impl DisplayCandidates {
+    pub fn output(&self) -> &Output {
+        &self.output
+    }
+
+    /// Whether a remaining candidate may require media decoding or document parsing.
+    pub fn requires_preparation(&self) -> bool {
+        self.remaining.as_slice().iter().any(|candidate| {
+            matches!(
+                candidate,
+                Candidate::Media(_) | Candidate::Markdown | Candidate::Html
+            )
+        })
+    }
+
+    pub fn has_non_html(&self) -> bool {
+        self.remaining
+            .as_slice()
+            .iter()
+            .any(|candidate| !matches!(candidate, Candidate::Html))
+    }
+
+    /// Inspect the decoded bytes before constructing the image data URL.
+    pub fn next_with_image_check(
+        &mut self,
+        mut accept: impl FnMut(&[u8]) -> bool,
+    ) -> Option<Display> {
+        let raw = &self.output.0;
+        let data = &raw["data"];
+        self.remaining.find_map(|candidate| match candidate {
+            Candidate::Stream => {
+                let text = plain_value(&raw["text"], PREVIEW_BYTES).unwrap_or_default();
+                Some(if raw["name"] == "stderr" {
+                    Display::Error(text)
+                } else {
+                    Display::Text(text)
+                })
+            }
+            Candidate::Error => Some(Display::Error(self.output.error_text(PREVIEW_BYTES))),
+            Candidate::Media(media) => media.decode(data, &mut accept),
+            Candidate::Latex => rich_source(&data["text/latex"]).map(Display::Latex),
+            Candidate::Markdown => rich_source(&data["text/markdown"]).map(Display::Markdown),
+            Candidate::Html => media::ipython_media(&data["text/html"])
+                .or_else(|| rich_source(&data["text/html"]).map(Display::Html)),
+            Candidate::Json => Some(Display::Json),
+            Candidate::Text => text_fallback(data, PREVIEW_BYTES).map(Display::Text),
+        })
+    }
+}
+
+impl Iterator for DisplayCandidates {
+    type Item = Display;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_with_image_check(|_| true)
+    }
+}
+
 impl Output {
+    /// Collect only format keys in display order. Keep payloads in the shared output.
+    pub fn display_candidates(&self) -> DisplayCandidates {
+        let data = &self.0["data"];
+        let mut candidates = Vec::new();
+        match self.0["output_type"].as_str() {
+            Some("stream") => candidates.push(Candidate::Stream),
+            Some("error") => candidates.push(Candidate::Error),
+            _ => {
+                candidates.extend(media::representations(data).map(Candidate::Media));
+                if !data["text/latex"].is_null() {
+                    candidates.push(Candidate::Latex);
+                }
+                if !data["text/markdown"].is_null() {
+                    candidates.push(Candidate::Markdown);
+                }
+                if !data["text/html"].is_null() {
+                    candidates.push(Candidate::Html);
+                }
+                // A JSON null is a result too.
+                if data.get("application/json").is_some() {
+                    candidates.push(Candidate::Json);
+                }
+                if TEXT_FORMATS.iter().any(|mime| !data[*mime].is_null()) {
+                    candidates.push(Candidate::Text);
+                }
+            }
+        }
+        DisplayCandidates {
+            output: self.clone(),
+            remaining: candidates.into_iter(),
+        }
+    }
+
     pub fn display(&self) -> Display {
         self.display_with_image_check(|_| true)
     }
 
-    /// Inspect decoded image bytes once, falling back to other MIME types if rejected.
-    pub fn display_with_image_check(&self, mut accept: impl FnMut(&[u8]) -> bool) -> Display {
-        self.display_from_image(0, |_, bytes| accept(bytes))
-    }
-
-    /// Start at zero for the whole bundle. If a decoder later rejects an accepted
-    /// image, resume at its index plus one without decoding earlier candidates.
-    pub fn display_from_image(
-        &self,
-        first_image: usize,
-        accept: impl FnMut(usize, &[u8]) -> bool,
-    ) -> Display {
-        let raw = &self.0;
-        match raw["output_type"].as_str() {
-            Some("stream") => {
-                let text = plain_value(&raw["text"], PREVIEW_BYTES).unwrap_or_default();
-                if raw["name"] == "stderr" {
-                    Display::Error(text)
-                } else {
-                    Display::Text(text)
-                }
-            }
-            Some("error") => Display::Error(self.error_text(PREVIEW_BYTES)),
-            _ => {
-                if let Some(display) = self.embedded_media(first_image, accept) {
-                    return display;
-                }
-                if let Some(source) = rich_source(&raw["data"]["text/latex"]) {
-                    return Display::Latex(source);
-                }
-                if let Some(source) = rich_source(&raw["data"]["text/markdown"]) {
-                    return Display::Markdown(source);
-                }
-                if let Some(display) = media::ipython_media(&raw["data"]["text/html"]) {
-                    return display;
-                }
-                if let Some(source) = rich_source(&raw["data"]["text/html"]) {
-                    return Display::Html(source);
-                }
-                if self.has_json() {
-                    return Display::Json;
-                }
-                if first_image > 0 {
-                    return match text_fallback(&raw["data"], PREVIEW_BYTES) {
-                        Some(text) => Display::Text(text),
-                        None => Display::Error(
-                            "Could not decode this image. Check the file and installed codecs."
-                                .into(),
-                        ),
-                    };
-                }
-                Display::Text(self.text_preview())
-            }
-        }
-    }
-
-    pub fn has_json(&self) -> bool {
-        // A JSON null is a result too. Indexing alone cannot distinguish it from absence.
-        self.0["data"].get("application/json").is_some()
+    pub fn display_with_image_check(&self, accept: impl FnMut(&[u8]) -> bool) -> Display {
+        self.display_candidates()
+            .next_with_image_check(accept)
+            .unwrap_or_else(|| Display::Text(self.text_preview()))
     }
 
     /// Bounded text for a MIME bundle whose rich content cannot be displayed.
@@ -212,8 +266,10 @@ fn bounded_multiline(value: &Value, limit: usize) -> Option<String> {
     multiline(value)
 }
 
+const TEXT_FORMATS: [&str; 3] = ["text/plain", "text/latex", "text/markdown"];
+
 fn text_fallback(data: &Value, limit: usize) -> Option<String> {
-    ["text/plain", "text/latex", "text/markdown"]
+    TEXT_FORMATS
         .into_iter()
         .find_map(|mime| plain_value(&data[mime], limit))
 }
@@ -261,6 +317,35 @@ fn plain(chars: impl Iterator<Item = char>, limit: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn candidates_keep_priority_and_resume_without_rechecking_images() {
+        let output = Output::new(json!({"data":{
+            "text/plain":"fallback", "application/json":null, "text/html":"<p>summary</p>",
+            "text/markdown":"**Result**", "text/latex":"x^2",
+            "image/jpeg":"/9j/", "image/png":"invalid!", "image/svg+xml":"<svg/>"
+        }}));
+        let mut candidates = output.display_candidates();
+        let mut checked = Vec::new();
+        for _ in 0..2 {
+            let image = candidates.next_with_image_check(|bytes| {
+                checked.push(bytes.to_vec());
+                true
+            });
+            assert!(matches!(image, Some(Display::Image(_))));
+        }
+        assert_eq!(checked, [b"<svg/>".to_vec(), vec![255, 216, 255]]);
+        assert_eq!(
+            candidates.collect::<Vec<_>>(),
+            [
+                Display::Latex("x^2".into()),
+                Display::Markdown("**Result**".into()),
+                Display::Html("<p>summary</p>".into()),
+                Display::Json,
+                Display::Text("fallback".into())
+            ]
+        );
+    }
 
     #[test]
     fn json_results_distinguish_null_from_absence_and_preserve_numbers() {

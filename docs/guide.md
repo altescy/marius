@@ -379,8 +379,10 @@ project.
   keeps the complete output even when the preview is unavailable.
 - For SVG, the copy icon copies the original XML. Marius renders
   static SVG up to 16 MiB without running scripts or loading external
-  resources. If an image cannot be decoded, Marius tries the other
-  formats supplied by the kernel.
+  resources.
+- If an image, audio clip or video fails to load, Marius tries the other
+  formats supplied by the kernel. Opening a WebM or Ogg player still
+  requires a click.
 - Choose **Explore DataFrame** to filter and sort a table. Only rows and
   columns included in the output are available. In Python, use
   `display(df)` to show a table. `print(df)` produces plain text.

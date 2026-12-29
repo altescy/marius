@@ -9,13 +9,19 @@ use nsh_base::{SliderValue, slider};
 use nsh_core::{audio::AudioEvent, prelude::*};
 use std::{future::poll_fn, path::Path, time::Duration};
 
-pub(super) fn prepare(audio: Audio) -> Preview {
+pub(super) fn prepare(audio: Audio) -> Result<Preview, &'static str> {
     let suffix = match audio.format {
         AudioFormat::Ogg => {
-            return Preview::WebMedia(web_media::Format::Ogg, audio.bytes.into());
+            return Ok(Preview::WebMedia(
+                web_media::Format::Ogg,
+                audio.bytes.into(),
+            ));
         }
         AudioFormat::WebM => {
-            return Preview::WebMedia(web_media::Format::WebMAudio, audio.bytes.into());
+            return Ok(Preview::WebMedia(
+                web_media::Format::WebMAudio,
+                audio.bytes.into(),
+            ));
         }
         AudioFormat::M4a => ".m4a",
         AudioFormat::Aac => ".aac",
@@ -35,13 +41,9 @@ pub(super) fn prepare(audio: Audio) -> Preview {
         bytes
     };
 
-    match stage_media(&bytes, suffix) {
-        Ok(path) => Preview::Audio(path, audio.duration),
-        Err(_) => Preview::Text(
-            "Could not prepare the audio for playback.".into(),
-            theme::ERROR,
-        ),
-    }
+    stage_media(&bytes, suffix)
+        .map(|path| Preview::Audio(path, audio.duration))
+        .map_err(|_| "Could not prepare the audio for playback.")
 }
 
 // AVFoundation rejects files shorter than 128 bytes. Insert a PADDING
@@ -105,11 +107,14 @@ fn short_flac_padding_moves_the_last_block_flag_and_preserves_the_payload() {
     }
 }
 
-pub(super) fn player(path: &Path, known_length: Option<Duration>) -> View {
+pub(super) fn player(
+    path: &Path,
+    known_length: Option<Duration>,
+    retry: impl Fn(&'static str) + 'static,
+) -> View {
     let url = url::Url::from_file_path(path).expect("absolute temporary file path");
     let audio = stored(audio_player(url.as_str(), Default::default()));
     let playing = signal(false);
-    let failed = signal(false);
     let position = signal(Duration::ZERO);
     let length = signal(known_length.unwrap_or_default());
     audio.with(|player| player.preload());
@@ -136,7 +141,7 @@ pub(super) fn player(path: &Path, known_length: Option<Duration>) -> View {
                     position.set(length.get_untracked());
                 }
                 AudioEvent::Failed { .. } => {
-                    failed.set(true);
+                    retry("Could not play this audio. Check the file and installed codecs.");
                     break;
                 }
                 _ => {}
@@ -148,16 +153,7 @@ pub(super) fn player(path: &Path, known_length: Option<Duration>) -> View {
         .test_id("output-audio")
         .w_full()
         .max_w(px(480.0))
-        .child(
-            when(
-                move || failed.get(),
-                || {
-                    text("Could not play this audio. Check the file and installed codecs.")
-                        .text_color(theme::ERROR)
-                },
-            )
-            .otherwise(move || controls(audio, playing, position, length)),
-        )
+        .child(controls(audio, playing, position, length))
 }
 
 fn controls(

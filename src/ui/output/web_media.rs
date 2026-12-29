@@ -1,5 +1,5 @@
 //! On-demand playback for media that some native players cannot open.
-use super::{button, theme};
+use super::button;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_core::prelude::*;
 use std::sync::Arc;
@@ -41,13 +41,20 @@ fn script(bytes: &[u8]) -> String {
     const bytes = new Uint8Array(data.length);
     for (let i = 0; i < data.length; ++i) bytes[i] = data.charCodeAt(i);
     const media = document.querySelector('video, audio');
-    media.onerror = () => document.body.textContent = 'Could not play this media. Check the file and installed codecs.';
+    media.onerror = () => {
+        document.body.textContent = 'Could not play this media. Check the file and installed codecs.';
+        window.nsh?.postMessage('media-error');
+    };
     media.src = URL.createObjectURL(new Blob([bytes], {type:media.dataset.mime}));
 })();"#);
     js
 }
 
-pub(super) fn player(format: Format, bytes: Arc<[u8]>) -> View {
+pub(super) fn player(
+    format: Format,
+    bytes: Arc<[u8]>,
+    retry: impl Fn(&'static str) + Copy + 'static,
+) -> View {
     let open = signal(false);
     let (id, label) = match format {
         Format::WebM => ("show-webm", "Show WebM player"),
@@ -55,7 +62,11 @@ pub(super) fn player(format: Format, bytes: Arc<[u8]>) -> View {
         Format::Ogg => ("show-ogg", "Show Ogg player"),
     };
     view().w_full().child(
-        when(move || open.get(), move || load(format, bytes.clone())).otherwise(move || {
+        when(
+            move || open.get(),
+            move || load(format, bytes.clone(), retry),
+        )
+        .otherwise(move || {
             view()
                 .flex_row()
                 .child(button(id, label, move || open.set(true)))
@@ -63,14 +74,16 @@ pub(super) fn player(format: Format, bytes: Arc<[u8]>) -> View {
     )
 }
 
-fn load(format: Format, bytes: Arc<[u8]>) -> View {
+fn load(format: Format, bytes: Arc<[u8]>, retry: impl Fn(&'static str) + Copy + 'static) -> View {
     let ready = signal(false);
     let js = stored(None);
     spawn(async move {
-        js.replace(blocking(move || script(&bytes)).await.ok());
+        let Ok(script) = blocking(move || script(&bytes)).await else {
+            return retry("Could not prepare the media for playback.");
+        };
+        js.replace(Some(script));
         ready.set(true);
     });
-    let failed = signal(false);
     let container = match format {
         Format::WebM => view().self_center().max_w(px(800.0)),
         Format::WebMAudio | Format::Ogg => view().max_w(px(480.0)),
@@ -80,16 +93,20 @@ fn load(format: Format, bytes: Arc<[u8]>) -> View {
             return text("Preparing media…").into_element();
         }
         // Move the potentially large script into the WebView only once.
-        if !failed.get()
-            && let Some(script) = js.replace(None)
-        {
+        if let Some(script) = js.replace(None) {
             let player = web_view_html(format.page(), None)
                 .allow_navigation([] as [&str; 0])
                 .incognito(true)
                 .scrollable(false)
                 .injected_java_script(script)
-                .on_unavailable(move |_: &str| failed.set(true))
-                .on_error(move |_: &str| failed.set(true))
+                .on_error(move |_: &str| {
+                    retry("Could not open the media player. Check your system WebView.")
+                })
+                .on_message(move |message: &str| {
+                    if message == "media-error" {
+                        retry("Could not play this media. Check the file and installed codecs.");
+                    }
+                })
                 .w_full();
             return match format {
                 Format::WebM => player.test_id("output-webm").aspect_ratio(16.0 / 9.0),
@@ -98,9 +115,7 @@ fn load(format: Format, bytes: Arc<[u8]>) -> View {
             }
             .into_element();
         }
-        text("Could not open the media player. Check your system WebView.")
-            .text_color(theme::ERROR)
-            .into_element()
+        view().into_element()
     }))
 }
 

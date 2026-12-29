@@ -16,7 +16,6 @@ use nsh_core::{
     element::{self, ClipboardWrite},
     prelude::*,
 };
-pub(super) use preview::fallback;
 
 const PAGE: usize = 24;
 
@@ -164,16 +163,15 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
         "Open interactive Plotly chart ↗",
         move || super::plot::open(plot.clone()),
     )));
-    if !data["text/plain"].is_null()
-        || !data["text/latex"].is_null()
-        || !data["text/markdown"].is_null()
-        || output.has_json()
-        || output.has_audio_or_video()
-        || output.has_image()
-    {
-        content = content.child(fallback(output));
+    let candidates = output.display_candidates();
+    if candidates.has_non_html() {
+        content = content.child(preview::render(candidates));
     }
     content.into_element()
+}
+
+pub(super) fn fallback(output: &Output) -> AnyElement {
+    preview::render(output.display_candidates())
 }
 
 pub(super) fn with_copy(

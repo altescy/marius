@@ -2,7 +2,9 @@
 mod audio;
 mod containers;
 
-use super::{Display, Output, bounded_multiline};
+#[cfg(test)]
+use super::Output;
+use super::{Display, bounded_multiline};
 use audio::{adts_duration, is_aiff, is_au, is_caf, is_flac, is_mp3, is_ogg_audio, is_wav};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use containers::{has_mp4_header, is_webm_audio, m4a, movie_with_track, mp4_boxes, webm_segment};
@@ -58,18 +60,29 @@ impl Mime {
     }
 }
 
-fn representations<'a>(
-    data: &'a Value,
-    formats: &'static [Mime],
-) -> impl Iterator<Item = (&'static str, &'a Value)> {
-    formats.iter().flat_map(move |mime| {
-        data.as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(move |(key, value)| {
-                (!value.is_null() && mime.matches(key)).then_some((mime.0, value))
-            })
-    })
+pub(super) struct Representation {
+    mime: &'static str,
+    key: String,
+}
+
+pub(super) fn representations(data: &Value) -> impl Iterator<Item = Representation> + '_ {
+    let matching = |formats: &'static [Mime]| {
+        formats.iter().flat_map(move |mime| {
+            data.as_object()
+                .into_iter()
+                .flatten()
+                .filter(move |(key, value)| !value.is_null() && mime.matches(key))
+                .map(move |(key, _)| Representation {
+                    mime: mime.0,
+                    key: key.clone(),
+                })
+        })
+    };
+    let svg = (!data["image/svg+xml"].is_null()).then(|| Representation {
+        mime: "image/svg+xml",
+        key: "image/svg+xml".into(),
+    });
+    matching(MEDIA).chain(svg).chain(matching(BITMAPS))
 }
 
 // Prefer animations, then widely supported alternatives before images
@@ -260,61 +273,38 @@ fn matches_bitmap(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
-impl Output {
-    pub fn has_audio_or_video(&self) -> bool {
-        representations(&self.0["data"], MEDIA).next().is_some()
-    }
-
-    pub fn has_image(&self) -> bool {
-        let data = &self.0["data"];
-        !data["image/svg+xml"].is_null() || representations(data, BITMAPS).next().is_some()
-    }
-
-    pub(super) fn embedded_media(
-        &self,
-        first_image: usize,
-        mut accept: impl FnMut(usize, &[u8]) -> bool,
+impl Representation {
+    pub(super) fn decode(
+        self,
+        data: &Value,
+        accept: impl FnOnce(&[u8]) -> bool,
     ) -> Option<Display> {
-        let data = &self.0["data"];
-        if first_image == 0
-            && let Some(display) = representations(data, MEDIA).find_map(|(mime, value)| {
-                bounded_multiline(value, MAX_MEDIA_BASE64)
-                    .and_then(decode)
-                    .and_then(|bytes| media(mime, bytes))
-            })
-        {
-            return Some(display);
-        }
-        let svg = data
-            .get("image/svg+xml")
-            .map(|value| ("image/svg+xml", value));
-        let images = svg.into_iter().chain(representations(data, BITMAPS));
-        for (index, (mime, value)) in images.enumerate().skip(first_image) {
-            if mime == "image/svg+xml" {
-                // Jupyter stores SVG as XML, unlike its base64-encoded bitmaps.
-                if let Some(svg) = bounded_multiline(value, MAX_SVG_BYTES)
-                    && svg
-                        .trim_start_matches('\u{feff}')
-                        .trim_start()
-                        .starts_with('<')
-                    && svg.contains("<svg")
-                    && accept(index, svg.as_bytes())
-                {
-                    let mut uri = String::from("data:image/svg+xml;base64,");
-                    STANDARD.encode_string(svg, &mut uri);
-                    return Some(Display::Image(uri));
-                }
-            } else if let Some(mut data) = bounded_multiline(value, MAX_MEDIA_BASE64) {
-                data.retain(|c| !c.is_ascii_whitespace());
-                if STANDARD
-                    .decode(&data)
-                    .is_ok_and(|bytes| matches_bitmap(mime, &bytes) && accept(index, &bytes))
-                {
-                    return Some(Display::Image(format!("data:{mime};base64,{data}")));
-                }
+        let value = &data[&self.key];
+        let mime = self.mime;
+        if mime == "image/svg+xml" {
+            // Jupyter stores SVG as XML, unlike its base64-encoded bitmaps.
+            let svg = bounded_multiline(value, MAX_SVG_BYTES)?;
+            if !svg
+                .trim_start_matches('\u{feff}')
+                .trim_start()
+                .starts_with('<')
+                || !svg.contains("<svg")
+                || !accept(svg.as_bytes())
+            {
+                return None;
             }
+            let mut uri = String::from("data:image/svg+xml;base64,");
+            STANDARD.encode_string(svg, &mut uri);
+            return Some(Display::Image(uri));
         }
-        None
+        let mut encoded = bounded_multiline(value, MAX_MEDIA_BASE64)?;
+        encoded.retain(|c| !c.is_ascii_whitespace());
+        let bytes = STANDARD.decode(&encoded).ok()?;
+        if mime.starts_with("image/") {
+            return (matches_bitmap(mime, &bytes) && accept(&bytes))
+                .then(|| Display::Image(format!("data:{mime};base64,{encoded}")));
+        }
+        media(mime, bytes)
     }
 }
 
@@ -353,7 +343,7 @@ mod tests {
         let key = "IMAGE/JPG; name=example.jpg";
         let data = STANDARD.encode(b"\xff\xd8\xff\xdb");
         let output = Output::new(json!({"data":{(key):data}}));
-        assert!(output.has_image());
+        assert!(output.display_candidates().requires_preparation());
         assert_eq!(
             output.display(),
             Display::Image(format!("data:image/jpeg;base64,{data}"))
@@ -402,7 +392,7 @@ mod tests {
     fn gif87a_uses_the_original_bytes_and_invalid_gif_falls_back() {
         let gif = "R0lGODdhKAAUAIEAAP8AAAAAAAAAAAAAACwAAAAAKAAUAEAIMAABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkxQDAgA7";
         let output = Output::new(json!({"data":{"image/gif":gif,"text/plain":"red"}}));
-        assert!(output.has_image());
+        assert!(output.display_candidates().requires_preparation());
         assert_eq!(
             output.display(),
             Display::Image(format!("data:image/gif;base64,{gif}"))

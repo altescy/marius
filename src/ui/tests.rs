@@ -3263,6 +3263,50 @@ fn check_web_media(mime: &str, source: &str, show: &str, output: &str) {
 }
 
 #[test]
+fn media_failures_resume_the_same_bundle_through_html_and_json() {
+    use nsh_core::{EventKind, EventPayload, PayloadValue};
+    let (mut app, _tmp) = open_media(
+        json!({
+            "text/plain": "plain fallback",
+            "application/json": {"items": 42},
+            "text/html": "<script></script>",
+            "image/png": PNG,
+            "video/webm": WEBM,
+            "video/mp4": MP4
+        }),
+        "id:output-video",
+    );
+    // Simulate the platform rejecting a container with a valid header.
+    let video = app.screen().id("id:output-video").unwrap();
+    app.engine().control().dispatch_event(
+        video,
+        EventKind::Error,
+        EventPayload::Error {
+            message: "Unsupported codec".into(),
+        },
+    );
+    app.wait_for("id:show-webm").unwrap();
+    assert_eq!(app.screen().count("id:output-webm").unwrap(), 0);
+    app.press("id:show-webm").unwrap();
+    app.wait_for("id:output-webm").unwrap();
+    let web = app.screen().id("id:output-webm").unwrap();
+    app.engine().control().dispatch_event(
+        web,
+        EventKind::Message,
+        EventPayload::Map(vec![("data", PayloadValue::Str("media-error".into()))]),
+    );
+    app.wait_for("id:view-image").unwrap();
+    app.fail_images("data:image/png*").unwrap();
+    app.wait_for("id:json-branch-[]").unwrap();
+    assert!(app.shows(r#""items": 42"#));
+    assert!(!app.shows("plain fallback"));
+    app.press("id:toggle-output-1").unwrap();
+    app.wait_for("text:Output hidden").unwrap();
+    app.press("id:show-output").unwrap();
+    app.wait_for("id:output-video").unwrap();
+}
+
+#[test]
 fn truncated_mp4_falls_back_to_png() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let bytes = STANDARD.decode(MP4).unwrap();

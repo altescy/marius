@@ -5,7 +5,9 @@ mod output;
 
 pub use history::CellHistory;
 use history::History;
-pub use output::{Audio, AudioFormat, Display, Output, Video, VideoFormat, multiline};
+pub use output::{
+    Audio, AudioFormat, Display, DisplayCandidates, Output, Video, VideoFormat, multiline,
+};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 

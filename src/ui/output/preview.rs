@@ -1,7 +1,7 @@
 //! Prepare a notebook output and mount its preview for the lifetime of its row.
 use super::{audio, copy_text, document::Document, json, theme, video, web_media, with_copy};
 use crate::ui::{image_view, lines};
-use marius::notebook::{Display, Output, multiline};
+use marius::notebook::{Display, DisplayCandidates, Output, multiline};
 use nsh_core::{
     element::{self, Cursor},
     image::Natural,
@@ -9,14 +9,6 @@ use nsh_core::{
 };
 use std::{io::Write, sync::Arc, time::Duration};
 use tempfile::TempPath;
-
-fn needs_background_preview(output: &Output) -> bool {
-    let data = &output.0["data"];
-    output.has_image()
-        || output.has_audio_or_video()
-        || !data["text/html"].is_null()
-        || !data["text/markdown"].is_null()
-}
 
 #[test]
 fn markdown_without_other_formats_is_parsed_in_the_background() {
@@ -26,32 +18,51 @@ fn markdown_without_other_formats_is_parsed_in_the_background() {
     );
     let output = Output::new(serde_json::json!({"data":{"text/markdown":table}}));
     assert!(matches!(output.display(), Display::Markdown(_)));
-    assert!(needs_background_preview(&output));
+    assert!(output.display_candidates().requires_preparation());
 }
 
-pub(in crate::ui) fn fallback(output: &Output) -> AnyElement {
-    let first_image = signal(0);
-    if !needs_background_preview(output) {
-        return Preview::new(output, 0).render(output, first_image);
+pub(super) fn render(mut candidates: DisplayCandidates) -> AnyElement {
+    let output = candidates.output().clone();
+    if !candidates.requires_preparation() {
+        return Preview::prepare(&mut candidates, None).render(&output, |_| {});
     }
-    // Decode media and parse documents off the UI thread, including on retries.
-    let source = output.clone();
-    let output = output.clone();
+
+    // The worker owns the iterator while preparing a candidate. Return it to
+    // this row before mounting the view so even immediate failures can resume.
+    let remaining = stored(Some(candidates));
     let preview = signal_with(None, SignalEquals::Never);
+    let retry = signal_with(None, SignalEquals::Never);
     effect(move || {
-        let start = first_image.get();
-        let output = output.clone();
+        let error = retry.get();
+        let Some(mut candidates) = remaining.replace(None) else {
+            return;
+        };
         spawn(async move {
-            let content = blocking(move || Preview::new(&output, start))
-                .await
-                .unwrap_or_else(|_| {
-                    Preview::Text("Could not preview the output.".into(), theme::ERROR)
-                });
+            let result = blocking(move || {
+                let content = Preview::prepare(&mut candidates, error);
+                (content, candidates)
+            })
+            .await;
+            let content = match result {
+                Ok((content, candidates)) => {
+                    remaining.replace(Some(candidates));
+                    content
+                }
+                Err(_) => Preview::Text("Could not preview the output.".into(), theme::ERROR),
+            };
             preview.set(Some(content));
         });
     });
     dynamic(move || match preview.get() {
-        Some(content) => content.render(&source, first_image),
+        Some(content) => {
+            // A player can emit several failure events for the same source.
+            let failed = stored(false);
+            content.render(&output, move |message| {
+                if !failed.replace(true) {
+                    retry.set(Some(message));
+                }
+            })
+        }
         None => view().h(px(48.0)).into_element(),
     })
     .into_element()
@@ -59,7 +70,7 @@ pub(in crate::ui) fn fallback(output: &Output) -> AnyElement {
 
 #[derive(Clone)]
 pub(super) enum Preview {
-    Image(SharedString, Natural, usize),
+    Image(SharedString, Natural),
     Video(Arc<TempPath>),
     Audio(Arc<TempPath>, Option<Duration>),
     WebMedia(web_media::Format, Arc<[u8]>),
@@ -77,41 +88,48 @@ pub(super) fn stage_media(bytes: &[u8], suffix: &str) -> std::io::Result<Arc<Tem
 }
 
 impl Preview {
-    fn new(output: &Output, first_image: usize) -> Self {
-        let mut image = None;
-        let display = output.display_from_image(first_image, |index, bytes| {
-            image = Natural::of(bytes).map(|size| (size, index));
-            image.is_some()
-        });
-        match display {
-            Display::Image(src) => {
-                let (size, index) = image.expect("accepted image");
-                Self::Image(src.into(), size, index)
+    fn prepare(candidates: &mut DisplayCandidates, mut error: Option<&'static str>) -> Self {
+        let mut size = None;
+        while let Some(display) = candidates.next_with_image_check(|bytes| {
+            size = Natural::of(bytes);
+            size.is_some()
+        }) {
+            let result = match display {
+                Display::Image(src) => {
+                    return Self::Image(src.into(), size.expect("accepted image"));
+                }
+                Display::Audio(audio) => audio::prepare(audio),
+                Display::Video(video) => video::prepare(video),
+                Display::Latex(source) => return Self::Document(Document::latex(source)),
+                Display::Markdown(source) => return Self::Document(Document::markdown(source)),
+                Display::Html(source) => match Document::html(source) {
+                    Some(doc) => return Self::Document(doc),
+                    None => continue,
+                },
+                Display::Json => return Self::Json,
+                Display::Text(text) => return Self::Text(text.into(), theme::TEXT),
+                Display::Error(text) => return Self::Text(text.into(), theme::ERROR),
+            };
+            match result {
+                Ok(preview) => return preview,
+                Err(message) => error = Some(message),
             }
-            Display::Audio(audio) => audio::prepare(audio),
-            Display::Video(video) => video::prepare(video),
-            Display::Latex(source) => Self::Document(Document::latex(source)),
-            Display::Markdown(source) => Self::Document(Document::markdown(source)),
-            Display::Html(source) => match Document::html(source) {
-                Some(doc) => Self::Document(doc),
-                None if output.has_json() => Self::Json,
-                None => Self::Text(output.text_preview().into(), theme::TEXT),
-            },
-            Display::Json => Self::Json,
-            Display::Text(text) => Self::Text(text.into(), theme::TEXT),
-            Display::Error(text) => Self::Text(text.into(), theme::ERROR),
+        }
+        match error {
+            Some(message) => Self::Text(message.into(), theme::ERROR),
+            None => Self::Text(candidates.output().text_preview().into(), theme::TEXT),
         }
     }
 
-    fn render(self, output: &Output, first_image: Signal<usize>) -> AnyElement {
+    fn render(self, output: &Output, retry: impl Fn(&'static str) + Copy + 'static) -> AnyElement {
         match self {
             Self::Json => json::render(output),
-            Self::Video(path) => video::player(&path),
-            Self::Audio(path, length) => audio::player(&path, length),
-            Self::WebMedia(format, bytes) => web_media::player(format, bytes),
-            Self::Image(src, size, index) => {
+            Self::Video(path) => video::player(&path, retry),
+            Self::Audio(path, length) => audio::player(&path, length, retry),
+            Self::WebMedia(format, bytes) => web_media::player(format, bytes, retry),
+            Self::Image(src, size) => {
                 let preview = image_view::preview(src.clone(), size.points(1.0), move || {
-                    first_image.set(index + 1);
+                    retry("Could not decode this image. Check the file and installed codecs.");
                 });
                 match size {
                     // These formats are not available on every native clipboard.
