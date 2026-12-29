@@ -2416,6 +2416,21 @@ fn html_output_renders_static_content_and_copies_the_original_source() {
 }
 
 #[test]
+fn html_without_static_content_falls_back_to_json_before_plain_text() {
+    let data = json!({
+        "text/html": "<script></script>",
+        "application/json": {"items": 42},
+        "text/plain": "plain fallback"
+    });
+    let (app, _tmp) = open_media(data, "id:json-branch-[]");
+    assert!(app.shows(r#""items": 42"#));
+    assert!(!app.shows("plain fallback"));
+
+    let data = json!({"text/html": "<script></script>", "application/json": null});
+    let (_app, _tmp) = open_media(data, "text:JSON: null");
+}
+
+#[test]
 fn markdown_output_renders_math_and_copies_the_original_markup() {
     let lines = [
         "## Results\n\n",
@@ -3248,6 +3263,17 @@ fn check_web_media(mime: &str, source: &str, show: &str, output: &str) {
 }
 
 #[test]
+fn truncated_mp4_falls_back_to_png() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let bytes = STANDARD.decode(MP4).unwrap();
+    for clip in [&bytes[..33], &bytes[..bytes.len() - 1]] {
+        let (app, _tmp) =
+            open_figure(json!({"video/mp4": STANDARD.encode(clip), "image/png": PNG}));
+        assert_eq!(app.screen().count("id:output-video").unwrap(), 0);
+    }
+}
+
+#[test]
 fn native_video_precedes_png_and_remounts_after_folding() {
     for mime in ["video/mp4", "video/quicktime", "video/x-m4v"] {
         check_native_video(mime);
@@ -3269,6 +3295,34 @@ fn check_native_video(mime: &str) {
     assert_eq!(app.screen().count("id:output-video").unwrap(), 0);
     app.press("id:show-output").unwrap();
     app.wait_for("id:output-video").unwrap();
+}
+
+#[test]
+fn image_decode_errors_try_the_next_image_then_plain_text() {
+    let (mut app, _tmp) = open_figure(json!({
+        "image/webp": LOSSLESS_WEBP, "image/png": PNG, "text/plain": "Figure description"
+    }));
+    let image = app.screen().layout("id:view-image").unwrap().unwrap();
+    assert_eq!(image.bounds.size, Size::new(px(40.0), px(20.0)));
+    app.fail_images("data:image/webp*").unwrap();
+    app.wait_until("PNG fallback", Duration::from_secs(2), |screen| {
+        screen
+            .layout("id:view-image")
+            .unwrap()
+            .is_some_and(|image| image.bounds.size == Size::new(px(480.0), px(320.0)))
+    })
+    .unwrap();
+    app.fail_images("data:image/png*").unwrap();
+    app.wait_for("text:Figure description").unwrap();
+    assert_eq!(app.screen().count("id:view-image").unwrap(), 0);
+}
+
+#[test]
+fn image_decode_error_is_visible_without_alternatives() {
+    let (mut app, _tmp) = open_image_notebook();
+    app.fail_images("data:image/png*").unwrap();
+    app.wait_for("text:Could not decode this image. Check the file and installed codecs.")
+        .unwrap();
 }
 
 #[test]

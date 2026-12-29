@@ -85,7 +85,9 @@ fn decode(mut data: String) -> Option<Vec<u8>> {
 
 fn media(mime: &str, bytes: Vec<u8>) -> Option<Display> {
     match mime {
-        "video/mp4" if has_mp4_header(&bytes) => Some(Display::Mp4(bytes)),
+        "video/mp4" if has_mp4_header(&bytes) && movie_with_track(&bytes, b"vide").is_some() => {
+            Some(Display::Mp4(bytes))
+        }
         "video/quicktime" if movie_with_track(&bytes, b"vide").is_some() => {
             Some(Display::QuickTime(bytes))
         }
@@ -216,35 +218,45 @@ impl Output {
         !data["image/svg+xml"].is_null() || representations(data, BITMAPS).next().is_some()
     }
 
-    pub(super) fn embedded_media(&self, mut accept: impl FnMut(&[u8]) -> bool) -> Option<Display> {
-        let raw = &self.0;
-        for (mime, value) in representations(&raw["data"], MEDIA) {
-            if let Some(display) = bounded_multiline(value, MAX_MEDIA_BASE64)
-                .and_then(decode)
-                .and_then(|bytes| media(mime, bytes))
-            {
-                return Some(display);
-            }
-        }
-        // Jupyter stores SVG as XML, unlike its base64-encoded bitmaps.
-        if let Some(svg) = bounded_multiline(&raw["data"]["image/svg+xml"], MAX_SVG_BYTES)
-            && svg
-                .trim_start_matches('\u{feff}')
-                .trim_start()
-                .starts_with('<')
-            && svg.contains("<svg")
-            && accept(svg.as_bytes())
+    pub(super) fn embedded_media(
+        &self,
+        first_image: usize,
+        mut accept: impl FnMut(usize, &[u8]) -> bool,
+    ) -> Option<Display> {
+        let data = &self.0["data"];
+        if first_image == 0
+            && let Some(display) = representations(data, MEDIA).find_map(|(mime, value)| {
+                bounded_multiline(value, MAX_MEDIA_BASE64)
+                    .and_then(decode)
+                    .and_then(|bytes| media(mime, bytes))
+            })
         {
-            let mut uri = String::from("data:image/svg+xml;base64,");
-            STANDARD.encode_string(svg, &mut uri);
-            return Some(Display::Image(uri));
+            return Some(display);
         }
-        for (mime, value) in representations(&raw["data"], BITMAPS) {
-            if let Some(mut data) = bounded_multiline(value, MAX_MEDIA_BASE64) {
+        let svg = data
+            .get("image/svg+xml")
+            .map(|value| ("image/svg+xml", value));
+        let images = svg.into_iter().chain(representations(data, BITMAPS));
+        for (index, (mime, value)) in images.enumerate().skip(first_image) {
+            if mime == "image/svg+xml" {
+                // Jupyter stores SVG as XML, unlike its base64-encoded bitmaps.
+                if let Some(svg) = bounded_multiline(value, MAX_SVG_BYTES)
+                    && svg
+                        .trim_start_matches('\u{feff}')
+                        .trim_start()
+                        .starts_with('<')
+                    && svg.contains("<svg")
+                    && accept(index, svg.as_bytes())
+                {
+                    let mut uri = String::from("data:image/svg+xml;base64,");
+                    STANDARD.encode_string(svg, &mut uri);
+                    return Some(Display::Image(uri));
+                }
+            } else if let Some(mut data) = bounded_multiline(value, MAX_MEDIA_BASE64) {
                 data.retain(|c| !c.is_ascii_whitespace());
                 if STANDARD
                     .decode(&data)
-                    .is_ok_and(|bytes| matches_bitmap(mime, &bytes) && accept(&bytes))
+                    .is_ok_and(|bytes| matches_bitmap(mime, &bytes) && accept(index, &bytes))
                 {
                     return Some(Display::Image(format!("data:{mime};base64,{data}")));
                 }

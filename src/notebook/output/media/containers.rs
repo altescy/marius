@@ -223,6 +223,10 @@ mod tests {
             let output = Output::new(json!({"data":{(mime):STANDARD.encode(&file)}}));
             assert_eq!(output.display(), Display::M4a(file.clone(), None));
         }
+        let video = Output::new(json!({"data":{
+            "video/mp4":STANDARD.encode(&file), "text/plain":"audio only"
+        }}));
+        assert_eq!(video.display(), Display::Text("audio only".into()));
         for n in 0..file.len() {
             assert!(m4a(file[..n].to_vec()).is_none());
         }
@@ -245,6 +249,7 @@ mod tests {
             STANDARD.encode(b"#EXTM3U\nhttps://example.invalid/clip.mp4"),
             STANDARD.encode(b"\0\0\0\x20ftypisom"),
             STANDARD.encode(b"\0\0\0\x10ftypisom\0\0\0\0"),
+            STANDARD.encode(b"\0\0\0\x10ftypisom\0\0\0\0x"),
         ] {
             for mime in ["video/mp4", "video/quicktime", "video/x-m4v", "audio/mp4"] {
                 let output = Output::new(json!({"data":{

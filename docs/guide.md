@@ -325,8 +325,8 @@ project.
   followed by `HTML("<h3>Results</h3><p>All checks <b>passed</b>.</p>")`.
   The copy icon copies the HTML source. Links show their text and images
   show their alt text. Scripts, embedded pages and stylesheets are ignored.
-  If the HTML has no static content or exceeds 64,000 bytes, Marius shows
-  the plain-text alternative when available. DataFrames have a separate
+  If the HTML has no static content or exceeds 64,000 bytes, Marius tries
+  JSON and then plain text when available. DataFrames have a separate
   table preview.
 - Drag across text, a traceback or a value in a table and press **Mod+C**
   to copy the selection to the system clipboard.
@@ -379,8 +379,8 @@ project.
   keeps the complete output even when the preview is unavailable.
 - For SVG, the copy icon copies the original XML. Marius renders
   static SVG up to 16 MiB without running scripts or loading external
-  resources. If the SVG cannot be read, Marius tries the other formats
-  supplied by the kernel.
+  resources. If an image cannot be decoded, Marius tries the other
+  formats supplied by the kernel.
 - Choose **Explore DataFrame** to filter and sort a table. Only rows and
   columns included in the output are available. In Python, use
   `display(df)` to show a table. `print(df)` produces plain text.

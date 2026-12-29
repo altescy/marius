@@ -86,7 +86,17 @@ impl Output {
     }
 
     /// Inspect decoded image bytes once, falling back to other MIME types if rejected.
-    pub fn display_with_image_check(&self, accept: impl FnMut(&[u8]) -> bool) -> Display {
+    pub fn display_with_image_check(&self, mut accept: impl FnMut(&[u8]) -> bool) -> Display {
+        self.display_from_image(0, |_, bytes| accept(bytes))
+    }
+
+    /// Start at zero for the whole bundle. If a decoder later rejects an accepted
+    /// image, resume at its index plus one without decoding earlier candidates.
+    pub fn display_from_image(
+        &self,
+        first_image: usize,
+        accept: impl FnMut(usize, &[u8]) -> bool,
+    ) -> Display {
         let raw = &self.0;
         match raw["output_type"].as_str() {
             Some("stream") => {
@@ -99,7 +109,7 @@ impl Output {
             }
             Some("error") => Display::Error(self.error_text(PREVIEW_BYTES)),
             _ => {
-                if let Some(display) = self.embedded_media(accept) {
+                if let Some(display) = self.embedded_media(first_image, accept) {
                     return display;
                 }
                 if let Some(source) = rich_source(&raw["data"]["text/latex"]) {
@@ -114,13 +124,26 @@ impl Output {
                 if let Some(source) = rich_source(&raw["data"]["text/html"]) {
                     return Display::Html(source);
                 }
-                // A JSON null is a result too. Indexing alone cannot distinguish it from absence.
-                if raw["data"].get("application/json").is_some() {
+                if self.has_json() {
                     return Display::Json;
+                }
+                if first_image > 0 {
+                    return match text_fallback(&raw["data"], PREVIEW_BYTES) {
+                        Some(text) => Display::Text(text),
+                        None => Display::Error(
+                            "Could not decode this image. Check the file and installed codecs."
+                                .into(),
+                        ),
+                    };
                 }
                 Display::Text(self.text_preview())
             }
         }
+    }
+
+    pub fn has_json(&self) -> bool {
+        // A JSON null is a result too. Indexing alone cannot distinguish it from absence.
+        self.0["data"].get("application/json").is_some()
     }
 
     /// Bounded text for a MIME bundle whose rich content cannot be displayed.

@@ -7,19 +7,11 @@ use nsh_core::{
 
 const MAX_ZOOM: f32 = 8.0;
 
-pub(super) fn preview(src: SharedString, size: Size<Points>) -> impl IntoElement {
-    let failed = signal(false);
-    when(
-        move || failed.get(),
-        || {
-            text("Could not decode this image. Check the file and installed codecs.")
-                .text_color(theme::ERROR)
-        },
-    )
-    .otherwise(move || thumbnail(src.clone(), size, failed))
-}
-
-fn thumbnail(src: SharedString, size: Size<Points>, failed: Signal<bool>) -> impl IntoElement {
+pub(super) fn preview(
+    src: SharedString,
+    size: Size<Points>,
+    on_error: impl Fn() + 'static,
+) -> impl IntoElement {
     let ratio = size.width.0 / size.height.0;
     let max_width = size.width.min(px(720.0 * ratio));
     let open = src.clone();
@@ -36,7 +28,7 @@ fn thumbnail(src: SharedString, size: Size<Points>, failed: Signal<bool>) -> imp
             .on_press(move || open_window(open.clone()))
             .child(
                 image(src)
-                    .on_error(move |_: &str| failed.set(true))
+                    .on_error(move |_: &str| on_error())
                     .w_full()
                     .h_full()
                     .object_fit(nsh_core::ResizeMode::Contain),

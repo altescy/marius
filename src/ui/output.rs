@@ -168,7 +168,7 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
     if !data["text/plain"].is_null()
         || !data["text/latex"].is_null()
         || !data["text/markdown"].is_null()
-        || data.get("application/json").is_some()
+        || output.has_json()
         || output.has_audio_or_video()
         || output.has_image()
     {
@@ -177,28 +177,51 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
     content.into_element()
 }
 
-pub(super) fn fallback(output: &Output) -> AnyElement {
-    // Decode and stage media and build HTML documents off the UI thread.
+fn needs_background_preview(output: &Output) -> bool {
     let data = &output.0["data"];
-    if output.has_image() || output.has_audio_or_video() || !data["text/html"].is_null() {
-        let source = output.clone();
+    output.has_image()
+        || output.has_audio_or_video()
+        || !data["text/html"].is_null()
+        || !data["text/markdown"].is_null()
+}
+
+#[test]
+fn markdown_without_other_formats_is_parsed_in_the_background() {
+    let table = format!(
+        "|item|name|cost|value|\n|---|---|---|---|\n{}",
+        "|1|book|300|10|\n".repeat(3900)
+    );
+    let output = Output::new(serde_json::json!({"data":{"text/markdown":table}}));
+    assert!(matches!(output.display(), Display::Markdown(_)));
+    assert!(needs_background_preview(&output));
+}
+
+pub(super) fn fallback(output: &Output) -> AnyElement {
+    let first_image = signal(0);
+    if !needs_background_preview(output) {
+        return Preview::new(output, 0).render(output, first_image);
+    }
+    // Decode media and parse documents off the UI thread, including on retries.
+    let source = output.clone();
+    let output = output.clone();
+    let preview = signal_with(None, SignalEquals::Never);
+    effect(move || {
+        let start = first_image.get();
         let output = output.clone();
-        let preview = signal_with(None, SignalEquals::Never);
         spawn(async move {
-            let content = blocking(move || Preview::new(&output))
+            let content = blocking(move || Preview::new(&output, start))
                 .await
                 .unwrap_or_else(|_| {
                     Preview::Text("Could not preview the output.".into(), theme::ERROR)
                 });
             preview.set(Some(content));
         });
-        return dynamic(move || match preview.get() {
-            Some(content) => content.render(&source),
-            None => view().h(px(48.0)).into_element(),
-        })
-        .into_element();
-    }
-    Preview::new(output).render(output)
+    });
+    dynamic(move || match preview.get() {
+        Some(content) => content.render(&source, first_image),
+        None => view().h(px(48.0)).into_element(),
+    })
+    .into_element()
 }
 
 pub(super) fn with_copy(
@@ -237,7 +260,7 @@ pub(super) fn copy_text(prepare: impl FnOnce() -> String + Send + 'static) {
 
 #[derive(Clone)]
 enum Preview {
-    Image(SharedString, Natural),
+    Image(SharedString, Natural, usize),
     Video(Arc<TempPath>),
     Audio(Arc<TempPath>, Option<Duration>),
     WebMedia(web_media::Format, Arc<[u8]>),
@@ -323,14 +346,17 @@ impl Preview {
         }
     }
 
-    fn new(output: &Output) -> Self {
-        let mut dimensions = None;
-        let display = output.display_with_image_check(|bytes| {
-            dimensions = Natural::of(bytes);
-            dimensions.is_some()
+    fn new(output: &Output, first_image: usize) -> Self {
+        let mut image = None;
+        let display = output.display_from_image(first_image, |index, bytes| {
+            image = Natural::of(bytes).map(|size| (size, index));
+            image.is_some()
         });
         match display {
-            Display::Image(src) => Self::Image(src.into(), dimensions.expect("accepted image")),
+            Display::Image(src) => {
+                let (size, index) = image.expect("accepted image");
+                Self::Image(src.into(), size, index)
+            }
             Display::WebM(bytes) => Self::WebMedia(web_media::Format::WebM, bytes.into()),
             Display::WebMAudio(bytes) => Self::WebMedia(web_media::Format::WebMAudio, bytes.into()),
             Display::Ogg(bytes) => Self::WebMedia(web_media::Format::Ogg, bytes.into()),
@@ -374,6 +400,9 @@ impl Preview {
                 // Read static content only. Never pass notebook HTML to a WebView.
                 let doc = cell::document_parser().html(&source);
                 if doc.blocks.is_empty() {
+                    if output.has_json() {
+                        return Self::Json;
+                    }
                     return Self::Text(output.text_preview().into(), theme::TEXT);
                 }
                 Self::Document(doc, source.into(), "Copy HTML")
@@ -384,14 +413,17 @@ impl Preview {
         }
     }
 
-    fn render(self, output: &Output) -> AnyElement {
+    fn render(self, output: &Output, first_image: Signal<usize>) -> AnyElement {
         match self {
             Self::Json => json::render(output),
             Self::Video(path) => player(&path),
             Self::Audio(path, length) => audio::player(&path, length),
             Self::WebMedia(format, bytes) => web_media::player(format, bytes),
-            Self::Image(src, size) => {
-                let preview = super::image_view::preview(src.clone(), size.points(1.0));
+            Self::Image(src, size, index) => {
+                let preview =
+                    super::image_view::preview(src.clone(), size.points(1.0), move || {
+                        first_image.set(index + 1);
+                    });
                 match size {
                     // These formats are not available on every native clipboard.
                     Natural::Pixels(..)
