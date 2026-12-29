@@ -9,7 +9,7 @@ use super::{
     theme,
     toolbar::{button, control},
 };
-use marius::notebook::{Display, Output, multiline};
+use marius::notebook::{AudioFormat, Display, Output, VideoFormat, multiline};
 use nsh_base::text_view;
 use nsh_core::{
     element::{self, ClipboardWrite, Cursor},
@@ -357,30 +357,38 @@ impl Preview {
                 let (size, index) = image.expect("accepted image");
                 Self::Image(src.into(), size, index)
             }
-            Display::WebM(bytes) => Self::WebMedia(web_media::Format::WebM, bytes.into()),
-            Display::WebMAudio(bytes) => Self::WebMedia(web_media::Format::WebMAudio, bytes.into()),
-            Display::Ogg(bytes) => Self::WebMedia(web_media::Format::Ogg, bytes.into()),
-            Display::M4a(bytes, duration) => Self::audio(&bytes, ".m4a", duration),
-            Display::Aac(bytes, duration) => Self::audio(&bytes, ".aac", Some(duration)),
-            Display::Wav(bytes) => Self::audio(&bytes, ".wav", None),
-            Display::Aiff(bytes) => {
-                let suffix = if &bytes[8..12] == b"AIFC" {
-                    ".aifc"
-                } else {
-                    ".aiff"
+            Display::Audio(audio) => {
+                let suffix = match audio.format {
+                    AudioFormat::Ogg => {
+                        return Self::WebMedia(web_media::Format::Ogg, audio.bytes.into());
+                    }
+                    AudioFormat::WebM => {
+                        return Self::WebMedia(web_media::Format::WebMAudio, audio.bytes.into());
+                    }
+                    AudioFormat::M4a => ".m4a",
+                    AudioFormat::Aac => ".aac",
+                    AudioFormat::Wav => ".wav",
+                    AudioFormat::Aiff => ".aiff",
+                    AudioFormat::Aifc => ".aifc",
+                    AudioFormat::Au => ".au",
+                    AudioFormat::Caf => ".caf",
+                    AudioFormat::Mp3 => ".mp3",
+                    AudioFormat::Flac => ".flac",
                 };
-                Self::audio(&bytes, suffix, None)
-            }
-            Display::Au(bytes) => Self::audio(&bytes, ".au", None),
-            Display::Caf(bytes) => Self::audio(&bytes, ".caf", None),
-            Display::Mp3(bytes) => Self::audio(&bytes, ".mp3", None),
-            Display::Flac(bytes) => {
+                let bytes = audio.bytes;
                 #[cfg(target_os = "macos")]
-                let bytes = audio::pad_short_flac(bytes);
-                Self::audio(&bytes, ".flac", audio::flac_duration(&bytes))
+                let bytes = if audio.format == AudioFormat::Flac {
+                    audio::pad_short_flac(bytes)
+                } else {
+                    bytes
+                };
+                Self::audio(&bytes, suffix, audio.duration)
             }
-            Display::Mp4(bytes) => Self::video(&bytes, ".mp4"),
-            Display::QuickTime(bytes) => Self::video(&bytes, ".mov"),
+            Display::Video(video) => match video.format {
+                VideoFormat::WebM => Self::WebMedia(web_media::Format::WebM, video.bytes.into()),
+                VideoFormat::Mp4 => Self::video(&video.bytes, ".mp4"),
+                VideoFormat::QuickTime => Self::video(&video.bytes, ".mov"),
+            },
             Display::Latex(source) => {
                 let formula = text_view::Block::Math {
                     tex: formula_body(&source).to_owned(),

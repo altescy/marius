@@ -7,6 +7,42 @@ use audio::{adts_duration, is_aiff, is_au, is_caf, is_flac, is_mp3, is_ogg_audio
 use base64::{Engine, engine::general_purpose::STANDARD};
 use containers::{has_mp4_header, is_webm_audio, m4a, movie_with_track, mp4_boxes, webm_segment};
 use serde_json::Value;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioFormat {
+    Wav,
+    Aiff,
+    Aifc,
+    Au,
+    Caf,
+    Mp3,
+    Flac,
+    M4a,
+    Aac,
+    Ogg,
+    WebM,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Audio {
+    pub format: AudioFormat,
+    pub bytes: Vec<u8>,
+    pub duration: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoFormat {
+    Mp4,
+    QuickTime,
+    WebM,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Video {
+    pub format: VideoFormat,
+    pub bytes: Vec<u8>,
+}
 
 const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 
@@ -84,31 +120,47 @@ fn decode(mut data: String) -> Option<Vec<u8>> {
 }
 
 fn media(mime: &str, bytes: Vec<u8>) -> Option<Display> {
-    match mime {
-        "video/mp4" if has_mp4_header(&bytes) && movie_with_track(&bytes, b"vide").is_some() => {
-            Some(Display::Mp4(bytes))
-        }
-        "video/quicktime" if movie_with_track(&bytes, b"vide").is_some() => {
-            Some(Display::QuickTime(bytes))
-        }
-        // Python can label an embedded .m4a as audio/mp4a-latm. Require
-        // an actual MP4 audio track, not a raw AAC stream or video-only file.
-        "audio/mp4" => m4a(bytes),
-        "audio/aac" => {
-            let duration = adts_duration(&bytes)?;
-            Some(Display::Aac(bytes, duration))
-        }
-        "video/webm" if webm_segment(&bytes).is_some() => Some(Display::WebM(bytes)),
-        "audio/webm" if is_webm_audio(&bytes) => Some(Display::WebMAudio(bytes)),
-        "audio/wav" if is_wav(&bytes) => Some(Display::Wav(bytes)),
-        "audio/aiff" if is_aiff(&bytes) => Some(Display::Aiff(bytes)),
-        "audio/basic" if is_au(&bytes) => Some(Display::Au(bytes)),
-        "audio/caf" if is_caf(&bytes) => Some(Display::Caf(bytes)),
-        "audio/flac" if is_flac(&bytes) => Some(Display::Flac(bytes)),
-        "audio/mpeg" if is_mp3(&bytes) => Some(Display::Mp3(bytes)),
-        "audio/ogg" if is_ogg_audio(&bytes) => Some(Display::Ogg(bytes)),
-        _ => None,
+    if mime.starts_with("video/") {
+        let format = match mime {
+            "video/mp4"
+                if has_mp4_header(&bytes) && movie_with_track(&bytes, b"vide").is_some() =>
+            {
+                VideoFormat::Mp4
+            }
+            "video/quicktime" if movie_with_track(&bytes, b"vide").is_some() => {
+                VideoFormat::QuickTime
+            }
+            "video/webm" if webm_segment(&bytes).is_some() => VideoFormat::WebM,
+            _ => return None,
+        };
+        return Some(Display::Video(Video { format, bytes }));
     }
+    let (format, duration) = match mime {
+        // Python can label an embedded .m4a as audio/mp4a-latm.
+        "audio/mp4" => return m4a(bytes).map(Display::Audio),
+        "audio/aac" => (AudioFormat::Aac, Some(adts_duration(&bytes)?)),
+        "audio/webm" if is_webm_audio(&bytes) => (AudioFormat::WebM, None),
+        "audio/wav" if is_wav(&bytes) => (AudioFormat::Wav, None),
+        "audio/aiff" if is_aiff(&bytes) => {
+            let format = if &bytes[8..12] == b"AIFC" {
+                AudioFormat::Aifc
+            } else {
+                AudioFormat::Aiff
+            };
+            (format, None)
+        }
+        "audio/basic" if is_au(&bytes) => (AudioFormat::Au, None),
+        "audio/caf" if is_caf(&bytes) => (AudioFormat::Caf, None),
+        "audio/flac" if is_flac(&bytes) => (AudioFormat::Flac, audio::flac_duration(&bytes)),
+        "audio/mpeg" if is_mp3(&bytes) => (AudioFormat::Mp3, None),
+        "audio/ogg" if is_ogg_audio(&bytes) => (AudioFormat::Ogg, None),
+        _ => return None,
+    };
+    Some(Display::Audio(Audio {
+        format,
+        bytes,
+        duration,
+    }))
 }
 
 // IPython defaults to WAV for Audio(data=...) and uses "None" for an
@@ -124,7 +176,7 @@ fn embedded_audio(bytes: Vec<u8>) -> Option<Display> {
         b"OggS" => "audio/ogg",
         b"\x1a\x45\xdf\xa3" => "audio/webm",
         _ if has_mp4_header(&bytes) => "audio/mp4",
-        _ if is_mp3(&bytes) => return Some(Display::Mp3(bytes)),
+        _ if is_mp3(&bytes) => "audio/mpeg",
         _ => "audio/aac",
     };
     media(mime, bytes)
@@ -281,7 +333,14 @@ mod tests {
                     STANDARD.encode(data)
                 ))
             };
-            assert_eq!(ipython_media(&html(au)), Some(Display::Au(au.to_vec())));
+            assert_eq!(
+                ipython_media(&html(au)),
+                Some(Display::Audio(Audio {
+                    format: AudioFormat::Au,
+                    bytes: au.to_vec(),
+                    duration: None
+                }))
+            );
             assert_eq!(ipython_media(&html(b"https://example.invalid")), None);
         }
         let output =

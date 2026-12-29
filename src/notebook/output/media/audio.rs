@@ -1,5 +1,15 @@
 use std::time::Duration;
 
+// The system player can count the final partial block as a whole block.
+// STREAMINFO packs the 20-bit sample rate and 36-bit total sample count
+// around the channel and bit-depth fields. Zero means the count is unknown.
+pub(super) fn flac_duration(bytes: &[u8]) -> Option<Duration> {
+    let info = u64::from_be_bytes(bytes.get(18..26)?.try_into().ok()?);
+    let rate = info >> 44;
+    let samples = info & ((1 << 36) - 1);
+    (rate != 0 && samples != 0).then(|| Duration::from_secs_f64(samples as f64 / rate as f64))
+}
+
 pub(super) fn is_flac(bytes: &[u8]) -> bool {
     // A native FLAC stream begins with a 34-byte STREAMINFO block.
     // Follow the metadata lengths to the first audio frame.
@@ -231,7 +241,7 @@ pub(super) fn is_caf(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Display, Output, ipython_media};
+    use super::super::{Audio, AudioFormat, Display, Output, ipython_media};
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
@@ -275,7 +285,14 @@ mod tests {
         let bytes = STANDARD.decode("ZkxhQwAAACIEAAQAAAALAAALA+gA8AAABQCjcUkvFsCUBQdDWQlgPv6IhAAADgYAAABmZm1wZWcAAAAA//ilCACqAAAAR3f/+IUIAe4AAAA1EQ==").unwrap();
         for mime in ["audio/flac", "audio/x-flac"] {
             let output = Output::new(json!({"data":{(mime):STANDARD.encode(&bytes)}}));
-            assert_eq!(output.display(), Display::Flac(bytes.clone()));
+            assert_eq!(
+                output.display(),
+                Display::Audio(Audio {
+                    format: AudioFormat::Flac,
+                    bytes: bytes.clone(),
+                    duration: Some(Duration::from_millis(80))
+                })
+            );
         }
         // The first frame starts after STREAMINFO and a comment block.
         for n in 0..68 {
@@ -306,7 +323,14 @@ mod tests {
             format!(r#"<source src="data:audio/ogg;base64,{encoded}" type="audio/ogg" />"#),
             "\n</audio>\n"
         ]);
-        assert_eq!(ipython_media(&html), Some(Display::Ogg(page.clone())));
+        assert_eq!(
+            ipython_media(&html),
+            Some(Display::Audio(Audio {
+                format: AudioFormat::Ogg,
+                bytes: page.clone(),
+                duration: None
+            }))
+        );
         for n in 0..page.len() {
             assert!(!is_ogg_audio(&page[..n]));
         }
@@ -333,7 +357,11 @@ mod tests {
             let output = Output::new(json!({"data":{(mime):STANDARD.encode(&tagged)}}));
             assert_eq!(
                 output.display(),
-                Display::Aac(tagged.clone(), Duration::from_secs_f64(2048.0 / 48000.0))
+                Display::Audio(Audio {
+                    format: AudioFormat::Aac,
+                    bytes: tagged.clone(),
+                    duration: Some(Duration::from_secs_f64(2048.0 / 48000.0))
+                })
             );
         }
         assert!(!is_mp3(&tagged));
@@ -368,7 +396,14 @@ mod tests {
         tagged.resize(10 + 128 + 417, 0);
         for mime in ["audio/mpeg", "audio/mp3"] {
             let output = Output::new(json!({"data":{(mime):STANDARD.encode(&tagged)}}));
-            assert_eq!(output.display(), Display::Mp3(tagged.clone()));
+            assert_eq!(
+                output.display(),
+                Display::Audio(Audio {
+                    format: AudioFormat::Mp3,
+                    bytes: tagged.clone(),
+                    duration: None
+                })
+            );
         }
         for n in 0..tagged.len() {
             assert!(!is_mp3(&tagged[..n]));
@@ -401,7 +436,14 @@ mod tests {
             STANDARD.encode(wave)
         );
         let html = json!(["\n", "<audio controls autoplay>\n", source, "\n</audio>\n"]);
-        assert_eq!(ipython_media(&html), Some(Display::Wav(wave.to_vec())));
+        assert_eq!(
+            ipython_media(&html),
+            Some(Display::Audio(Audio {
+                format: AudioFormat::Wav,
+                bytes: wave.to_vec(),
+                duration: None
+            }))
+        );
         for n in 0..wave.len() {
             assert!(!is_wav(&wave[..n]));
         }

@@ -4,16 +4,6 @@ use nsh_base::{SliderValue, slider};
 use nsh_core::{audio::AudioEvent, prelude::*};
 use std::{future::poll_fn, path::Path, time::Duration};
 
-// The system player can count the final partial block as a whole block.
-// STREAMINFO packs the 20-bit sample rate and 36-bit total sample count
-// around the channel and bit-depth fields. Zero means the count is unknown.
-pub(super) fn flac_duration(bytes: &[u8]) -> Option<Duration> {
-    let info = u64::from_be_bytes(bytes.get(18..26)?.try_into().ok()?);
-    let rate = info >> 44;
-    let samples = info & ((1 << 36) - 1);
-    (rate != 0 && samples != 0).then(|| Duration::from_secs_f64(samples as f64 / rate as f64))
-}
-
 // AVFoundation rejects files shorter than 128 bytes. Insert a PADDING
 // block after the validated STREAMINFO in the playback copy only.
 #[cfg(target_os = "macos")]

@@ -1,4 +1,4 @@
-use super::Display;
+use super::{Audio, AudioFormat};
 use std::time::Duration;
 
 pub(super) fn has_mp4_header(bytes: &[u8]) -> bool {
@@ -48,7 +48,7 @@ fn movie_duration(header: &[u8]) -> Option<Duration> {
     Duration::try_from_secs_f64(ticks as f64 / f64::from(scale)).ok()
 }
 
-pub(super) fn m4a(bytes: Vec<u8>) -> Option<Display> {
+pub(super) fn m4a(bytes: Vec<u8>) -> Option<Audio> {
     if !has_mp4_header(&bytes) {
         return None;
     }
@@ -56,7 +56,11 @@ pub(super) fn m4a(bytes: Vec<u8>) -> Option<Display> {
     let duration = mp4_boxes(movie)
         .find(|(kind, _)| *kind == b"mvhd")
         .and_then(|(_, header)| movie_duration(header));
-    Some(Display::M4a(bytes, duration))
+    Some(Audio {
+        format: AudioFormat::M4a,
+        bytes,
+        duration,
+    })
 }
 
 // Older QuickTime files may omit ftyp. Require embedded samples and
@@ -178,7 +182,11 @@ mod tests {
             ));
             assert_eq!(
                 ipython_media(&html),
-                Some(Display::WebMAudio(bytes.clone()))
+                Some(Display::Audio(Audio {
+                    format: AudioFormat::WebM,
+                    bytes: bytes.clone(),
+                    duration: None
+                }))
             );
         }
         *bytes.last_mut().unwrap() = 1;
@@ -221,7 +229,14 @@ mod tests {
         file.extend_from_slice(b"\0\0\0\x14hdlr\0\0\0\0\0\0\0\0soun");
         for mime in ["audio/mp4", "audio/x-m4a", "audio/m4a", "audio/mp4a-latm"] {
             let output = Output::new(json!({"data":{(mime):STANDARD.encode(&file)}}));
-            assert_eq!(output.display(), Display::M4a(file.clone(), None));
+            assert_eq!(
+                output.display(),
+                Display::Audio(Audio {
+                    format: AudioFormat::M4a,
+                    bytes: file.clone(),
+                    duration: None
+                })
+            );
         }
         let video = Output::new(json!({"data":{
             "video/mp4":STANDARD.encode(&file), "text/plain":"audio only"

@@ -1,7 +1,8 @@
 mod media;
 
+pub use media::{Audio, AudioFormat, Video, VideoFormat};
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output(pub Arc<Value>);
@@ -61,19 +62,8 @@ pub enum Display {
     Text(String),
     Error(String),
     Image(String),
-    Mp4(Vec<u8>),
-    QuickTime(Vec<u8>),
-    WebM(Vec<u8>),
-    WebMAudio(Vec<u8>),
-    M4a(Vec<u8>, Option<Duration>),
-    Aac(Vec<u8>, Duration),
-    Wav(Vec<u8>),
-    Aiff(Vec<u8>),
-    Au(Vec<u8>),
-    Caf(Vec<u8>),
-    Mp3(Vec<u8>),
-    Flac(Vec<u8>),
-    Ogg(Vec<u8>),
+    Audio(Audio),
+    Video(Video),
     Latex(String),
     Markdown(String),
     Html(String),
