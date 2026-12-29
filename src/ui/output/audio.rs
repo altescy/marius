@@ -1,13 +1,53 @@
 //! Native playback controls for embedded audio.
-use super::{Icon, control, theme};
+use super::{
+    Icon, control,
+    preview::{Preview, stage_media},
+    theme, web_media,
+};
+use marius::notebook::{Audio, AudioFormat};
 use nsh_base::{SliderValue, slider};
 use nsh_core::{audio::AudioEvent, prelude::*};
 use std::{future::poll_fn, path::Path, time::Duration};
 
+pub(super) fn prepare(audio: Audio) -> Preview {
+    let suffix = match audio.format {
+        AudioFormat::Ogg => {
+            return Preview::WebMedia(web_media::Format::Ogg, audio.bytes.into());
+        }
+        AudioFormat::WebM => {
+            return Preview::WebMedia(web_media::Format::WebMAudio, audio.bytes.into());
+        }
+        AudioFormat::M4a => ".m4a",
+        AudioFormat::Aac => ".aac",
+        AudioFormat::Wav => ".wav",
+        AudioFormat::Aiff => ".aiff",
+        AudioFormat::Aifc => ".aifc",
+        AudioFormat::Au => ".au",
+        AudioFormat::Caf => ".caf",
+        AudioFormat::Mp3 => ".mp3",
+        AudioFormat::Flac => ".flac",
+    };
+    let bytes = audio.bytes;
+    #[cfg(target_os = "macos")]
+    let bytes = if audio.format == AudioFormat::Flac {
+        pad_short_flac(bytes)
+    } else {
+        bytes
+    };
+
+    match stage_media(&bytes, suffix) {
+        Ok(path) => Preview::Audio(path, audio.duration),
+        Err(_) => Preview::Text(
+            "Could not prepare the audio for playback.".into(),
+            theme::ERROR,
+        ),
+    }
+}
+
 // AVFoundation rejects files shorter than 128 bytes. Insert a PADDING
 // block after the validated STREAMINFO in the playback copy only.
 #[cfg(target_os = "macos")]
-pub(super) fn pad_short_flac(mut bytes: Vec<u8>) -> Vec<u8> {
+fn pad_short_flac(mut bytes: Vec<u8>) -> Vec<u8> {
     const STREAMINFO_END: usize = 4 + 4 + 34;
     if bytes.len() < 128 {
         let last = bytes[4] & 0x80;
