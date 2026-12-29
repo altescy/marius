@@ -99,6 +99,21 @@ Click **+** below the selected cell's output to insert a code cell, or
 use the adjacent arrow to choose a cell type. To insert elsewhere, hover
 between cells or above the first cell to reveal the same controls.
 
+### Write math in Markdown cells
+
+Wrap inline TeX in single dollar signs, as in `Energy is $E = mc^2$.`
+For a centered equation, put each `$$` delimiter on its own line.
+
+```markdown
+$$
+\int_0^1 x^2\,dx = \frac{1}{3}
+$$
+```
+
+Press **Escape** to preview the cell. Marius renders formulas locally
+without a kernel. If it cannot typeset a formula, it shows the TeX source.
+Use backticks to keep a formula literal.
+
 ### Navigate with the table of contents
 
 Click the cell position at the bottom left (for example, **Cell 9 of 16**)
@@ -290,13 +305,84 @@ project.
 ## Explore results
 
 - Click the chevron beside a cell's output to hide or show it.
+- For `application/json` results, click an object or array to expand or
+  collapse it. Use the arrows to browse 20 entries at a time. The copy
+  icon copies the entire formatted JSON value, including collapsed items
+  and the full text of shortened strings. In Python, try
+  `from IPython.display import JSON` followed by
+  `JSON({"scores": [92, 87]}, root="Results", expanded=True)`.
+- Marius renders `text/markdown` results with the same formatting and
+  math syntax as [Markdown cells](#write-math-in-markdown-cells). In Python,
+  import `Markdown` from `IPython.display` and end a cell with
+  `Markdown(r"**Area** $A = \pi r^2$")`. The copy icon copies the Markdown
+  source. Results larger than 64,000 bytes use a text preview.
+- Marius renders `text/latex` results from SymPy and other libraries.
+  In Python, use `display(expr)` or put `expr` last in the cell.
+  `print(expr)` produces plain text. Click the formula's copy icon to
+  copy its LaTeX source, including any delimiters.
+- For `text/html` results, Marius displays static content such as headings,
+  formatted text, lists and tables. Try `from IPython.display import HTML`
+  followed by `HTML("<h3>Results</h3><p>All checks <b>passed</b>.</p>")`.
+  The copy icon copies the HTML source. Links show their text and images
+  show their alt text. Scripts, embedded pages and stylesheets are ignored.
+  If the HTML has no static content or exceeds 64,000 bytes, Marius tries
+  JSON and then plain text when available. DataFrames have a separate
+  table preview.
 - Drag across text, a traceback or a value in a table and press **Mod+C**
   to copy the selection to the system clipboard.
 - Hover over a result and click the copy icon on the right to copy the
-  full text (including lines omitted from the preview), a PNG or JPEG
-  image, or an inline table. Tables include the headers and all available
-  rows and columns, separated by tabs.
-- Click a PNG or JPEG image to zoom and pan. Choose **Fit** to reset the view.
+  full text (including lines omitted from the preview), an image or an
+  inline table. Tables include headers and all available rows and
+  columns, separated by tabs.
+- Click a PNG, APNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, HEIC/HEIF or SVG
+  image to zoom and pan. Choose **Fit** to reset the view. GIF and WebP
+  animations play automatically in the cell and the enlarged view.
+  APNG animation and AVIF and HEIC/HEIF decoding depend on the system
+  image decoder. For AVIF and HEIC/HEIF the copy icon copies the image
+  data URL as text. Playback is limited to the first 600 frames.
+  Saving the notebook keeps the full animation.
+- For AAC, AIFF, AIFF-C, AU, CAF, FLAC, M4A, MP3 or WAV audio, press
+  **Play audio** in the cell.
+  Press **Pause audio** to pause or drag the slider to seek. Folding
+  the output stops playback.
+  In Python, use `from IPython.display import Audio` and put
+  `Audio(filename="clip.aac")` or `Audio(samples, rate=44100)` on the last
+  line. Marius accepts embedded AAC in ADTS (`audio/aac` or `audio/x-aac`),
+  AIFF and AIFF-C (`audio/aiff` or `audio/x-aiff`), AU (`audio/basic`),
+  Core Audio Format (`audio/caf` or `audio/x-caf`),
+  `audio/flac`, `audio/x-flac`, `audio/mpeg`,
+  `audio/mp3`, `audio/wav`, `audio/x-wav` and `audio/mp4` (up to 32 MiB
+  of encoded output). It also recognizes M4A files labeled `audio/m4a`,
+  `audio/x-m4a` or `audio/mp4a-latm`. Playback uses the system's codecs
+  and never starts automatically. For encoded audio bytes passed to
+  `Audio(data=...)`, Marius checks the file header even when IPython
+  labels them as WAV.
+- For embedded WebM audio (`audio/webm`) or Ogg audio (`audio/ogg`), choose
+  **Show WebM audio player** or **Show Ogg player**, then press Play in
+  the cell. In Python, use `Audio(filename="clip.webm")` or
+  `Audio(filename="clip.ogg")`. Folding the output stops playback.
+  Marius also recognizes Ogg-encapsulated Opus labeled `audio/opus`
+  and MIME parameters such as `audio/webm; codecs=opus`. Playback of
+  Vorbis and Opus depends on the codecs in the system WebView. The
+  same 32 MiB encoded size limit applies.
+- Use the playback controls in the cell to play, pause or seek an embedded
+  MP4, M4V, QuickTime MOV or WebM. For WebM, choose **Show WebM player**
+  first. It opens inside the cell and uses the system WebView and its available codecs
+  (WebKitGTK 6.0 on Linux or WebView2 on Windows).
+  In Python, use `from IPython.display import Video` and put
+  `Video("clip.webm", embed=True)` or `Video("clip.mp4", embed=True)`
+  on the last line of the cell. Marius also accepts base64-encoded
+  `video/webm`, `video/mp4`, `video/x-m4v` and `video/quicktime` output
+  directly. Playback starts paused and requires a compatible system codec.
+  Marius only plays embedded data
+  (up to 32 MiB of encoded output), never a linked file or URL. Saving
+  keeps the complete output even when the preview is unavailable.
+- For SVG, the copy icon copies the original XML. Marius renders
+  static SVG up to 16 MiB without running scripts or loading external
+  resources.
+- If an image, audio clip or video fails to load, Marius tries the other
+  formats supplied by the kernel. Opening a WebM or Ogg player still
+  requires a click.
 - Choose **Explore DataFrame** to filter and sort a table. Only rows and
   columns included in the output are available. In Python, use
   `display(df)` to show a table. `print(df)` produces plain text.

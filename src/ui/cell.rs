@@ -311,7 +311,7 @@ fn indicator(id: CellId, state: Activity) -> impl IntoElement {
         .child(icon.draw(15.0, color))
 }
 
-fn markdown_options() -> MarkdownOptions {
+fn document_options() -> MarkdownOptions {
     MarkdownOptions {
         html: false,
         images: false,
@@ -320,10 +320,19 @@ fn markdown_options() -> MarkdownOptions {
     }
 }
 
+pub(super) fn document_parser() -> text_view::Parser {
+    text_view::Parser::new().options(document_options())
+}
+
 pub(super) fn parse_markdown(source: &str) -> text_view::Document {
-    text_view::Parser::new()
-        .options(markdown_options())
-        .markdown(source)
+    document_parser().markdown(source)
+}
+
+pub(super) fn document_view(doc: text_view::Document) -> impl IntoElement {
+    text_view()
+        .document(doc)
+        .options(document_options())
+        .text_color(theme::TEXT)
 }
 
 fn markdown(session: Session, id: CellId, at: Position, source: &str) -> View {
@@ -367,10 +376,7 @@ fn markdown(session: Session, id: CellId, at: Position, source: &str) -> View {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (block, section))| {
-                    let preview = text_view()
-                        .document(section)
-                        .options(markdown_options())
-                        .text_color(theme::TEXT);
+                    let preview = document_view(section);
                     if block == 0 {
                         return preview.into_element();
                     }

@@ -7,9 +7,13 @@ use nsh_core::{
 
 const MAX_ZOOM: f32 = 8.0;
 
-pub(super) fn preview(src: SharedString, pixels: Size<DevicePixels>) -> impl IntoElement {
-    let ratio = pixels.width.0 as f32 / pixels.height.0 as f32;
-    let max_width = px((pixels.width.0 as f32).min(720.0 * ratio));
+pub(super) fn preview(
+    src: SharedString,
+    size: Size<Points>,
+    on_error: impl Fn() + 'static,
+) -> impl IntoElement {
+    let ratio = size.width.0 / size.height.0;
+    let max_width = size.width.min(px(720.0 * ratio));
     let open = src.clone();
     // Constrain the parent so the aspect ratio uses the displayed width during layout.
     view().self_center().w_full().max_w(max_width).child(
@@ -24,6 +28,7 @@ pub(super) fn preview(src: SharedString, pixels: Size<DevicePixels>) -> impl Int
             .on_press(move || open_window(open.clone()))
             .child(
                 image(src)
+                    .on_error(move |_: &str| on_error())
                     .w_full()
                     .h_full()
                     .object_fit(nsh_core::ResizeMode::Contain),

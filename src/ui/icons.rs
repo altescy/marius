@@ -25,6 +25,7 @@ pub(super) enum Icon {
     Chevron,
     More,
     Play,
+    Pause,
     RunAll,
     Stop,
     Restart,
@@ -58,6 +59,7 @@ impl Icon {
             Self::Chevron => "M6 9l6 6 6-6",
             Self::More => "M5 12h.1M12 12h.1M19 12h.1",
             Self::Play => "M6.5 4.5v15L20 12Z",
+            Self::Pause => "M6 5h3v14H6zM15 5h3v14h-3z",
             Self::RunAll => "M3 5v14l9-7ZM13.5 5v14l9-7Z",
             Self::Stop => "M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2Z",
             Self::Restart => "M4 10a8 8 0 1 1 1 6M4 4v6h6",
@@ -67,7 +69,10 @@ impl Icon {
             }
             Self::Close => "M6 6l12 12M18 6 6 18",
         };
-        let fill = if matches!(self, Self::Play | Self::RunAll | Self::Stop | Self::Pinned) {
+        let fill = if matches!(
+            self,
+            Self::Play | Self::Pause | Self::RunAll | Self::Stop | Self::Pinned
+        ) {
             "currentColor"
         } else {
             "none"

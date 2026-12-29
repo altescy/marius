@@ -1,12 +1,19 @@
+mod audio;
+mod document;
+mod json;
+mod preview;
+mod video;
+mod web_media;
+
 use super::{
     icons::Icon,
     session::{Row, Session},
     theme,
     toolbar::{button, control},
 };
-use marius::notebook::{Display, Output};
+use marius::notebook::Output;
 use nsh_core::{
-    element::{self, ClipboardWrite, Cursor},
+    element::{self, ClipboardWrite},
     prelude::*,
 };
 
@@ -156,36 +163,15 @@ fn render_output(session: Session, row: Row, index: usize, output: &Output) -> A
         "Open interactive Plotly chart ↗",
         move || super::plot::open(plot.clone()),
     )));
-    if !data["text/plain"].is_null()
-        || !data["image/png"].is_null()
-        || !data["image/jpeg"].is_null()
-    {
-        content = content.child(fallback(output));
+    let candidates = output.display_candidates();
+    if candidates.has_non_html() {
+        content = content.child(preview::render(candidates));
     }
     content.into_element()
 }
 
 pub(super) fn fallback(output: &Output) -> AnyElement {
-    let data = &output.0["data"];
-    if !data["image/png"].is_null() || !data["image/jpeg"].is_null() {
-        let source = output.clone();
-        let output = output.clone();
-        let preview = signal(None);
-        spawn(async move {
-            let content = blocking(move || Preview::new(&output))
-                .await
-                .unwrap_or_else(|_| {
-                    Preview::Text("Could not load the image.".into(), theme::ERROR)
-                });
-            preview.set(Some(content));
-        });
-        return dynamic(move || match preview.get() {
-            Some(content) => content.render(&source),
-            None => view().h(px(48.0)).into_element(),
-        })
-        .into_element();
-    }
-    Preview::new(output).render(output)
+    preview::render(output.display_candidates())
 }
 
 pub(super) fn with_copy(
@@ -220,49 +206,4 @@ pub(super) fn copy_text(prepare: impl FnOnce() -> String + Send + 'static) {
         }
         super::files::message("Could not copy the output to the clipboard.");
     });
-}
-
-#[derive(Clone, PartialEq)]
-enum Preview {
-    Image(SharedString, Size<DevicePixels>),
-    Text(SharedString, AdaptiveColor),
-}
-
-impl Preview {
-    fn new(output: &Output) -> Self {
-        let mut dimensions = None;
-        let display = output.display_with_image_check(|bytes| {
-            dimensions =
-                nsh_core::picker::image_size(bytes).filter(|s| s.width.0 > 0 && s.height.0 > 0);
-            dimensions.is_some()
-        });
-        match display {
-            Display::Image(src) => Self::Image(src.into(), dimensions.expect("accepted image")),
-            Display::Text(text) => Self::Text(text.into(), theme::TEXT),
-            Display::Error(text) => Self::Text(text.into(), theme::ERROR),
-        }
-    }
-
-    fn render(self, output: &Output) -> AnyElement {
-        match self {
-            Self::Image(src, size) => with_copy(
-                super::image_view::preview(src.clone(), size),
-                "Copy image",
-                move || element::set_clipboard_image(src.to_string()),
-            ),
-            Self::Text(value, color) => {
-                let output = output.clone();
-                let content = view()
-                    .selectable(true)
-                    .cursor(Cursor::Text)
-                    .child(super::lines::render(value.clone(), color, 13.0, 19.0));
-                with_copy(content, "Copy full output", move || {
-                    let output = output.clone();
-                    let value = value.clone();
-                    copy_text(move || output.full_text().unwrap_or_else(|| value.to_string()));
-                })
-            }
-        }
-        .into_element()
-    }
 }
