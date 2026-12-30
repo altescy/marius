@@ -184,3 +184,38 @@ fn markdown_preview_typesets_inline_and_display_math_and_preserves_code() {
     assert!(display.size.height > inline.size.height);
     assert!(display.origin.y > inline.origin.y);
 }
+
+#[test]
+fn large_markdown_preview_and_outline_follow_the_current_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("large.ipynb");
+    let mut doc = Document::blank();
+    doc.cells[0] = Cell::new(
+        CellId(1),
+        format!("# Before\n\n{}", "body text ".repeat(1200)),
+        Kind::Markdown,
+    );
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(crate::root());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:large.ipynb").unwrap();
+    app.press("id:contents").unwrap();
+    app.wait_for("id:heading-0").unwrap();
+    app.press("id:contents-pin").unwrap();
+    app.wait_until("heading and preview", Duration::from_secs(5), |screen| {
+        screen.count("text:Before").unwrap() == 2
+    })
+    .unwrap();
+    app.press_key("enter").unwrap();
+    app.press_key("mod+a").unwrap();
+    app.type_text("id:editor", "# After").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_until(
+        "updated heading and preview",
+        Duration::from_secs(5),
+        |screen| screen.count("text:After").unwrap() == 2,
+    )
+    .unwrap();
+    assert!(!app.shows("Before"));
+}

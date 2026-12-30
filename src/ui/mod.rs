@@ -11,6 +11,7 @@ mod icons;
 mod image_view;
 mod kernels;
 mod lines;
+mod markdown;
 mod outline;
 mod output;
 mod palette;

@@ -356,10 +356,43 @@ pub(super) fn document_view(doc: text_view::Document) -> impl IntoElement {
         .text_color(theme::TEXT)
 }
 
-fn markdown(session: Session, id: CellId, at: Position, source: &str) -> View {
+fn markdown(
+    session: Session,
+    id: CellId,
+    at: Position,
+    revision: u64,
+    source: std::sync::Arc<String>,
+) -> AnyElement {
+    let large_markdown = source.len() > 8192;
+    let cache = session.markdown.get();
+    let prepare = move || std::sync::Arc::unwrap_or_clone(cache.parse(id, revision, &source));
+    if !large_markdown {
+        return sections(session, id, at, prepare()).into_element();
+    }
+    // The dynamic preview owns this task. Editing or recycling it drops
+    // the receiver, so a late result cannot replace the current cell.
+    let parsed = stored(None);
+    let ready = signal(false);
+    spawn(async move {
+        parsed.replace(blocking(prepare).await.ok());
+        ready.set(true);
+    });
+    when(
+        move || ready.get(),
+        move || match parsed.replace(None) {
+            Some(doc) => sections(session, id, at, doc).into_element(),
+            None => text("Could not preview Markdown. Click to edit.")
+                .text_color(theme::ERROR)
+                .into_element(),
+        },
+    )
+    .otherwise(|| view().h(px(SOURCE_HEIGHT)))
+    .into_element()
+}
+
+fn sections(session: Session, id: CellId, at: Position, doc: text_view::Document) -> View {
     // A virtual list scrolls by item and offset. Keep references and footnotes
     // resolved across the whole cell, then measure each section within the item.
-    let doc = parse_markdown(source);
     let mut sections = Vec::new();
     let mut start = 0;
     let mut section = text_view::Document::default();
@@ -418,7 +451,10 @@ fn preview(
     click: Stored<Option<Point<Points>>>,
 ) -> impl IntoElement {
     let padding = px(SOURCE_PADDING);
-    let content = computed(move || row.cell.with(|cell| (cell.kind, cell.shared_source())));
+    let content = computed(move || {
+        row.cell
+            .with(|cell| (cell.kind, cell.source_revision(), cell.shared_source()))
+    });
     view()
         .test_id(&format!("source-{}", row.id.0))
         .p(padding)
@@ -431,7 +467,7 @@ fn preview(
             session.select(at.index(), true);
         })
         .child(dynamic(move || {
-            let (kind, source) = content.get();
+            let (kind, revision, source) = content.get();
             if source.is_empty() {
                 return text(match kind {
                     Kind::Code => "Write code…",
@@ -447,7 +483,7 @@ fn preview(
                 return super::lines::code(source.as_str(), language(session, kind));
             }
             if kind == Kind::Markdown {
-                markdown(session, row.id, at, &source).into_element()
+                markdown(session, row.id, at, revision, source)
             } else {
                 let value = SharedString::from(std::sync::Arc::<str>::from(source.as_str()));
                 super::lines::render(value, theme::TEXT, SOURCE_SIZE, SOURCE_HEIGHT)

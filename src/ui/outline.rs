@@ -5,7 +5,7 @@ use marius::notebook::{CellId, Kind};
 use nsh_base::text_view::Block;
 use nsh_core::{element::watch_measure, prelude::*};
 
-use super::{cell, icons::Icon, session::Session, theme, toolbar};
+use super::{icons::Icon, session::Session, theme, toolbar};
 
 const ROW: f32 = 34.0;
 
@@ -18,8 +18,7 @@ struct Heading {
     title: String,
 }
 
-fn headings(cell: CellId, revision: u64, source: &str) -> Vec<Heading> {
-    let doc = cell::parse_markdown(source);
+fn headings(cell: CellId, revision: u64, doc: &nsh_base::text_view::Document) -> Vec<Heading> {
     let mut out = Vec::new();
     for (index, block) in doc.blocks.iter().enumerate() {
         let Block::Heading { level, .. } = block else {
@@ -165,15 +164,17 @@ impl Session {
             generation.replace(version);
             let Some(sources) = sources.get() else { return };
             let mut parsed = cache.get();
+            let markdown = self.markdown.get();
             spawn(async move {
                 let result = blocking(move || {
                     let mut next = HashMap::new();
                     let mut items = Vec::new();
                     for (id, revision, source) in sources {
                         let key = (id, revision);
-                        let group = parsed
-                            .remove(&key)
-                            .unwrap_or_else(|| Arc::new(headings(id, revision, &source)));
+                        let group = parsed.remove(&key).unwrap_or_else(|| {
+                            let doc = markdown.parse(id, revision, &source);
+                            Arc::new(headings(id, revision, &doc))
+                        });
                         items.extend(group.iter().cloned());
                         next.insert(key, group);
                     }
