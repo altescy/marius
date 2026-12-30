@@ -1,10 +1,11 @@
 //! Lossless pass-through for notebook fields outside the editor's model.
 mod encode;
+mod origin;
+
+pub use origin::Origin;
 
 use std::{
     collections::HashSet,
-    fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -17,29 +18,6 @@ use uuid::Uuid;
 use crate::notebook::{Cell, CellId, Kind, Output, SourceForm};
 
 const NBFORMAT_MINOR: u64 = 5;
-
-#[derive(Clone)]
-pub struct Origin {
-    pub path: PathBuf,
-    bytes: Arc<Vec<u8>>,
-}
-
-impl Origin {
-    fn matches_disk(&self) -> Result<bool> {
-        let mut file = fs::File::open(&self.path)?;
-        if file.metadata()?.len() != self.bytes.len() as u64 {
-            return Ok(false);
-        }
-        let mut buf = [0; 64 * 1024];
-        for block in self.bytes.chunks(buf.len()) {
-            file.read_exact(&mut buf[..block.len()])?;
-            if &buf[..block.len()] != block {
-                return Ok(false);
-            }
-        }
-        Ok(file.read(&mut buf[..1])? == 0)
-    }
-}
 
 pub struct Document {
     pub origin: Option<Origin>,
@@ -60,9 +38,7 @@ impl Document {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let path = path.canonicalize()?;
-        let bytes = fs::read(&path)?;
-        let mut fields: Map<String, Value> = serde_json::from_slice(&bytes)?;
+        let (origin, mut fields) = Origin::open(path)?;
         ensure!(
             fields.get("nbformat") == Some(&json!(4)),
             "Only nbformat 4 is supported"
@@ -110,10 +86,7 @@ impl Document {
             }
         }
         Ok(Self {
-            origin: Some(Origin {
-                path,
-                bytes: bytes.into(),
-            }),
+            origin: Some(origin),
             fields: Arc::new(fields),
             cells,
         })
@@ -159,7 +132,7 @@ impl PendingSave {
 
     /// Return the exact snapshot encoded by the worker, even if editing continued.
     pub fn write_with_snapshot(mut self) -> Result<(Origin, Document)> {
-        let origin = self.target.write(self.document.encode()?)?;
+        let origin = self.target.write(&self.document)?;
         self.document.origin = Some(origin.clone());
         Ok((origin, self.document))
     }
@@ -207,10 +180,7 @@ impl SaveTarget {
             original.clone()
         } else {
             ensure!(destination.is_file(), "Expected a regular file");
-            Origin {
-                bytes: fs::read(&destination)?.into(),
-                path: destination.clone(),
-            }
+            Origin::on_disk(&destination)?
         };
         Ok(Self {
             path: destination,
@@ -218,13 +188,13 @@ impl SaveTarget {
         })
     }
 
-    fn write(self, bytes: Vec<u8>) -> Result<Origin> {
+    fn write(self, document: &Document) -> Result<Origin> {
         let Self { path, previous } = self;
         let mut tmp = NamedTempFile::new_in(path.parent().context("Missing parent directory")?)?;
         if let Ok(metadata) = path.metadata() {
             tmp.as_file().set_permissions(metadata.permissions())?;
         }
-        tmp.write_all(&bytes)?;
+        let saved = Origin::encode(&path, tmp.as_file_mut(), document)?;
         tmp.as_file().sync_all()?;
         if let Some(previous) = previous {
             ensure!(
@@ -238,10 +208,7 @@ impl SaveTarget {
             }
             return Err(error.into());
         }
-        Ok(Origin {
-            path,
-            bytes: bytes.into(),
-        })
+        Ok(saved)
     }
 }
 
@@ -289,6 +256,7 @@ fn parse_cell(value: Value, id: CellId) -> Result<Cell> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn saves_unedited_json_numbers_without_rounding() -> Result<()> {
@@ -397,7 +365,7 @@ mod tests {
         let path = tmp.path().join("copy.ipynb");
         let new_file = SaveTarget::new_file(&path)?;
         fs::write(&path, "created elsewhere")?;
-        assert!(new_file.write(Document::blank().encode()?).is_err());
+        assert!(new_file.write(&Document::blank()).is_err());
         assert!(Document::blank().save_new(path.clone()).is_err());
         assert_eq!(fs::read_to_string(path)?, "created elsewhere");
         Ok(())
@@ -500,6 +468,30 @@ mod tests {
         assert_eq!(live.outputs[0].0["text"], "onetwo");
         assert!(live.undo());
         assert_eq!(live.source(), "before");
+        Ok(())
+    }
+
+    #[test]
+    fn large_saved_and_reopened_snapshots_detect_whitespace_edits() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("large.ipynb");
+        let mut doc = Document::blank();
+        let text = "🪐\r\n".repeat(200_000);
+        doc.cells[0].append_output(Output::new(json!({
+            "output_type": "stream", "name": "stdout", "text": text
+        })));
+        let saved = doc.save(path.clone())?;
+        let reopened = Document::open(&path)?;
+        assert_eq!(reopened.cells[0].outputs[0].0["text"], text);
+        assert!(saved.matches_disk()?);
+        assert!(reopened.origin.as_ref().unwrap().matches_disk()?);
+        let mut bytes = fs::read(&path)?;
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        *bytes.last_mut().unwrap() = b' ';
+        fs::write(&path, &bytes)?;
+        assert!(!saved.matches_disk()?);
+        assert!(reopened.save(path.clone()).is_err());
+        assert_eq!(fs::read(path)?, bytes);
         Ok(())
     }
 

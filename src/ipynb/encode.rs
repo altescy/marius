@@ -59,13 +59,20 @@ impl Serialize for Record<'_> {
 }
 
 impl Document {
-    pub(super) fn encode(&self) -> anyhow::Result<Vec<u8>> {
+    pub(super) fn encode_to(&self, writer: &mut impl std::io::Write) -> anyhow::Result<()> {
         let document = Notebook {
             fields: &self.fields,
             cells: self.cells.iter().map(Record).collect(),
         };
-        let mut bytes = serde_json::to_vec_pretty(&document)?;
-        bytes.push(b'\n');
+        serde_json::to_writer_pretty(&mut *writer, &document)?;
+        writer.write_all(b"\n")?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn encode(&self) -> anyhow::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.encode_to(&mut bytes)?;
         Ok(bytes)
     }
 }
