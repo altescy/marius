@@ -117,3 +117,31 @@ fn blank_notebook_offers_open_until_editing_or_loading_a_file() {
     app.press_key("escape").unwrap();
     assert_eq!(app.screen().count("id:open-notebook").unwrap(), 0);
 }
+
+#[test]
+fn dirty_tracks_saved_contents_across_source_and_cell_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = launch(crate::root());
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "a").unwrap();
+    app.press_key("mod+z").unwrap();
+    assert!(app.shows("Untitled.ipynb"));
+    app.press_key("mod+shift+z").unwrap();
+    app.press_key("escape").unwrap();
+    app.on_save_dialog(Some(tmp.path().join("saved.ipynb")))
+        .unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:saved.ipynb").unwrap();
+    for key in ["d", "alt+up", "delete", "z", "z", "z"] {
+        app.press_key(key).unwrap();
+    }
+    assert!(app.shows("saved.ipynb"));
+    app.press_key("mod+z").unwrap();
+    assert!(app.shows("● saved.ipynb"));
+    app.press_key("mod+shift+z").unwrap();
+    assert!(app.shows("saved.ipynb"));
+    app.press_key("delete").unwrap();
+    assert!(app.shows("● saved.ipynb"));
+    app.press_key("z").unwrap();
+    assert!(app.shows("saved.ipynb"));
+}

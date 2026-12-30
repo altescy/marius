@@ -97,6 +97,16 @@ impl Cell {
         copy
     }
 
+    /// Compare the persisted content without session IDs or edit history.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.count == other.count
+            && self.source == other.source
+            && self.source_form == other.source_form
+            && self.fields == other.fields
+            && self.outputs == other.outputs
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }

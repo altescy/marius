@@ -404,7 +404,7 @@ impl Session {
     }
 
     pub fn source_changed(self, row: Row) {
-        self.file.changed();
+        self.document_changed(Some(row));
         self.invalidate_diagnostics(row);
     }
 

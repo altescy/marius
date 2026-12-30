@@ -2,9 +2,12 @@ mod windows;
 
 pub(super) use windows::Windows;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-use marius::ipynb::{Document, Origin};
+use marius::{
+    ipynb::{Document, Origin},
+    notebook::Cell,
+};
 use nsh_base::alert_dialog;
 use nsh_core::{
     element::{
@@ -17,7 +20,29 @@ use nsh_core::{
 };
 use serde_json::{Map, Value};
 
-use super::session::Session;
+use super::session::{Row, Session};
+
+// Structural edits rebuild the index. A keystroke or stream update only
+// compares the changed cell against the corresponding saved position.
+struct Baseline {
+    fields: Arc<Map<String, Value>>,
+    cells: Vec<Cell>,
+    modified: HashSet<usize>,
+}
+
+impl Baseline {
+    fn check(&mut self, index: usize, row: Row) {
+        if self
+            .cells
+            .get(index)
+            .is_some_and(|saved| row.cell.with_untracked(|c| c.same_content(saved)))
+        {
+            self.modified.remove(&index);
+        } else {
+            self.modified.insert(index);
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Workspace {
@@ -58,23 +83,25 @@ pub(super) struct FileState {
     fields: Stored<Arc<Map<String, Value>>>,
     pub path: Signal<Option<PathBuf>>,
     revision: Signal<u64>,
-    saved: Signal<u64>,
+    baseline: Stored<Baseline>,
+    dirty: Signal<bool>,
     busy: Signal<bool>,
 }
 
 impl FileState {
-    pub fn new(
-        workspace: Workspace,
-        origin: Option<Origin>,
-        fields: Arc<Map<String, Value>>,
-    ) -> Self {
+    pub fn new(workspace: Workspace, document: &Document) -> Self {
         Self {
             workspace,
-            path: signal(origin.as_ref().map(|o| o.path.clone())),
-            origin: stored(origin),
-            fields: stored(fields),
+            path: signal(document.origin.as_ref().map(|o| o.path.clone())),
+            origin: stored(document.origin.clone()),
+            fields: stored(document.fields.clone()),
             revision: signal(0),
-            saved: signal(0),
+            baseline: stored(Baseline {
+                fields: document.fields.clone(),
+                cells: document.cells.iter().map(Cell::snapshot).collect(),
+                modified: HashSet::new(),
+            }),
+            dirty: signal(false),
             busy: signal(false),
         }
     }
@@ -93,8 +120,8 @@ impl FileState {
         })
     }
 
-    pub fn set_kernel(self, name: &str, language: &str) {
-        let changed = self.fields.with(|fields| {
+    fn set_kernel(self, name: &str, language: &str) -> bool {
+        self.fields.with(|fields| {
             let Some(metadata) = Arc::make_mut(fields)
                 .get_mut("metadata")
                 .and_then(Value::as_object_mut)
@@ -122,17 +149,11 @@ impl FileState {
                 info.insert("name".into(), language.into());
             }
             true
-        });
-        if changed {
-            self.changed();
-        }
-    }
-    pub fn changed(self) {
-        self.revision.update(|n| *n += 1);
+        })
     }
 
     fn dirty(self) -> bool {
-        self.revision.get() != self.saved.get()
+        self.dirty.get()
     }
 
     pub fn title(self) -> String {
@@ -236,6 +257,38 @@ fn file_actions() -> impl Iterator<Item = &'static FileAction> {
 }
 
 impl Session {
+    pub fn set_kernel_metadata(self, name: &str, language: &str) {
+        if self.file.set_kernel(name, language) {
+            self.document_changed(None);
+        }
+    }
+
+    pub fn document_changed(self, row: Option<Row>) {
+        self.file.revision.update(|n| *n += 1);
+        self.check_saved(row);
+    }
+
+    fn check_saved(self, changed: Option<Row>) {
+        let dirty = self.file.baseline.with(|baseline| {
+            self.rows.with_untracked(|rows| {
+                if let Some(row) = changed {
+                    if let Some(i) = rows.get_index_of(&row.id) {
+                        baseline.check(i, row);
+                    }
+                } else {
+                    baseline.modified.clear();
+                    for (i, row) in rows.values().enumerate() {
+                        baseline.check(i, *row);
+                    }
+                }
+                !baseline.modified.is_empty()
+                    || rows.len() != baseline.cells.len()
+                    || self.file.fields.with(|fields| *fields != baseline.fields)
+            })
+        });
+        self.file.dirty.set(dirty);
+    }
+
     pub fn file_menu(self) -> Vec<MenuItem> {
         file_actions()
             .map(move |action| action.item(move || (action.run)(self)))
@@ -326,14 +379,23 @@ impl Session {
         let destination = pending.path().to_owned();
         let windows = self.file.workspace.windows;
         windows.reserve_save(&destination, self)?;
-        let result = blocking(move || pending.write()).await;
+        let result = blocking(move || pending.write_with_snapshot()).await;
         windows.release(&destination);
-        let origin = result??;
+        let (origin, written) = result??;
         let directory = self.file.directory();
         let path_changed = self.file.path.get_untracked().as_ref() != Some(&origin.path);
         self.file.path.set(Some(origin.path.clone()));
         self.file.origin.replace(Some(origin));
-        self.file.saved.set(revision);
+        self.file.baseline.replace(Baseline {
+            fields: written.fields,
+            cells: written.cells,
+            modified: HashSet::new(),
+        });
+        if self.file.revision.get_untracked() == revision {
+            self.file.dirty.set(false);
+        } else {
+            self.check_saved(None);
+        }
         if path_changed {
             if self.file.directory() != directory && self.runtime.running().is_none() {
                 self.assist.reset();

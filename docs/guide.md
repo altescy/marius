@@ -18,6 +18,10 @@ the active notebook. Close a window to end just that notebook's session.
 When you quit Marius, you can cancel at any unsaved or running notebook
 and keep all the windows and kernels open.
 
+The dot before the filename means the notebook has unsaved changes.
+Undoing edits back to the saved contents removes the dot. Changes to
+outputs, execution counts and notebook metadata also count as edits.
+
 ## Choose a kernel
 
 A kernel runs the code in your notebook and keeps variables available

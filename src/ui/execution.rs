@@ -497,8 +497,8 @@ impl Session {
             row.table_rows.update(|tables| {
                 tables.remove(&index);
             });
+            self.document_changed(Some(row));
         }
-        self.file.changed();
     }
 
     fn handle(self, event: Event) {
@@ -588,6 +588,6 @@ impl Session {
             Event::Finished(_, count, _) => cell.count = Some(count),
             _ => {}
         });
-        self.file.changed();
+        self.document_changed(Some(row));
     }
 }

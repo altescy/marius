@@ -149,7 +149,7 @@ impl Session {
         self.history
             .with(|history| history.record(inverse, before, after));
         self.reveal(after);
-        self.file.changed();
+        self.document_changed(None);
     }
 
     fn can_replay(self, redo: bool) -> bool {
@@ -195,7 +195,7 @@ impl Session {
             });
             if let Some(index) = index {
                 self.reveal(index);
-                self.file.changed();
+                self.document_changed(None);
             }
         });
     }

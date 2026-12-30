@@ -154,7 +154,14 @@ impl PendingSave {
     }
 
     pub fn write(self) -> Result<Origin> {
-        self.target.write(self.document.encode()?)
+        Ok(self.write_with_snapshot()?.0)
+    }
+
+    /// Return the exact snapshot encoded by the worker, even if editing continued.
+    pub fn write_with_snapshot(mut self) -> Result<(Origin, Document)> {
+        let origin = self.target.write(self.document.encode()?)?;
+        self.document.origin = Some(origin.clone());
+        Ok((origin, self.document))
     }
 }
 

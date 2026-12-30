@@ -89,12 +89,12 @@ impl Session {
                 .cells
                 .push(Cell::new(CellId(1), String::new(), Kind::Code));
         }
+        let file = FileState::new(workspace, &document);
         let rows = document
             .cells
             .into_iter()
             .map(|cell| (cell.id, Row::new(cell)))
             .collect::<IndexMap<_, _>>();
-        let file = FileState::new(workspace, document.origin, document.fields);
         let session = Self {
             owner: Owner::current(),
             next_id: stored(rows.len() as u64 + 1),

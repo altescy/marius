@@ -280,7 +280,7 @@ impl Session {
             self.kernels.remember(path.clone());
         }
         let (name, language) = choice.details();
-        self.file.set_kernel(name, language);
+        self.set_kernel_metadata(name, language);
         self.kernels.select(Some(choice), true);
         self.refresh_tools();
     }
