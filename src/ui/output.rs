@@ -11,7 +11,7 @@ use super::{
     theme,
     toolbar::{button, control},
 };
-use marius::notebook::Output;
+use marius::notebook::{Output, Presentation};
 use nsh_core::{
     element::{self, ClipboardWrite},
     prelude::*,
@@ -146,28 +146,64 @@ fn expanded(
 }
 
 fn render_output(session: Session, row: Row, index: usize, output: &Output) -> AnyElement {
-    let data = &output.0["data"];
-    if let Some(id) = data["application/vnd.jupyter.widget-view+json"]["model_id"].as_str() {
-        return super::widgets::render(session, id.to_owned(), output.clone());
+    if !output.needs_table_check() {
+        return mount(session, row, index, output, output.presentation());
     }
-    if !data[super::plot::MIME]["data"].is_array() {
-        return if output.has_table() {
-            super::table::inline(row, index, output.clone()).into_element()
-        } else {
-            fallback(output)
-        };
+    let source = output.clone();
+    let output = output.clone();
+    let ready = signal(false);
+    let result = stored(None);
+    spawn(async move {
+        result.replace(blocking(move || source.presentation()).await.ok());
+        ready.set(true);
+    });
+    when(
+        move || ready.get(),
+        move || {
+            result.replace(None).map_or_else(
+                || fallback(&output),
+                |presentation| mount(session, row, index, &output, presentation),
+            )
+        },
+    )
+    .otherwise(|| view().h(px(32.0)))
+    .into_element()
+}
+
+fn mount(
+    session: Session,
+    row: Row,
+    index: usize,
+    output: &Output,
+    presentation: Presentation,
+) -> AnyElement {
+    match presentation {
+        Presentation::Widget(id) => super::widgets::render(session, id, output.clone()),
+        Presentation::Table(data) => {
+            super::table::inline(row, index, output.clone(), data).into_element()
+        }
+        Presentation::TableViewer(candidates) => view()
+            .child(
+                view()
+                    .flex_row()
+                    .child(super::table::explore(output.clone())),
+            )
+            .child(preview::render(candidates))
+            .into_element(),
+        Presentation::Plotly(candidates) => {
+            let plot = output.clone();
+            view()
+                .gap(px(4.0))
+                .child(view().flex_row().child(button(
+                    "view-plot",
+                    "Open interactive Plotly chart ↗",
+                    move || super::plot::open(plot.clone()),
+                )))
+                .child(candidates.map(preview::render))
+                .into_element()
+        }
+        Presentation::Preview(candidates) => preview::render(candidates),
     }
-    let plot = output.clone();
-    let mut content = view().gap(px(4.0)).child(view().flex_row().child(button(
-        "view-plot",
-        "Open interactive Plotly chart ↗",
-        move || super::plot::open(plot.clone()),
-    )));
-    let candidates = output.display_candidates();
-    if candidates.has_non_html() {
-        content = content.child(preview::render(candidates));
-    }
-    content.into_element()
 }
 
 pub(super) fn fallback(output: &Output) -> AnyElement {

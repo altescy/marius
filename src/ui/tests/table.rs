@@ -181,3 +181,12 @@ fn check_html_index(name: Option<&str>) {
     app.press("id:table-less").unwrap();
     app.wait_for("text:8 of 10 rows  ×  15 columns").unwrap();
 }
+
+#[test]
+fn html_prose_does_not_advertise_a_table_viewer() {
+    let (app, _tmp) = open_media(
+        json!({"text/html":"<p>Inspect this dataframe</p>"}),
+        "text:Inspect this dataframe",
+    );
+    assert_eq!(app.screen().count("id:view-table").unwrap(), 0);
+}

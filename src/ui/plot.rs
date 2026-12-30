@@ -1,12 +1,10 @@
 use super::files::message;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use marius::notebook::Output;
+use marius::notebook::{Output, PLOTLY_MIME as MIME};
 use nsh_core::{
     element::{desktop, web_view_html},
     prelude::*,
 };
-
-pub(super) const MIME: &str = "application/vnd.plotly.v1+json";
 
 const PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
