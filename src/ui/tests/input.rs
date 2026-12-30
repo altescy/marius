@@ -90,6 +90,21 @@ fn selecting_output_copies_text_independently_of_the_editor() {
 }
 
 #[test]
+fn repeated_backspace_refreshes_server_filtered_member_candidates() {
+    let mut app = launch(Root::of::<CompletionLayout>());
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "foo.timeit").unwrap();
+    app.wait_for("text:timeit").unwrap();
+    for _ in 0..2 {
+        app.press_key("backspace").unwrap();
+    }
+    app.press_key("r").unwrap();
+    app.wait_for("text:timer").unwrap();
+    app.press_key("tab").unwrap();
+    assert!(app.shows("foo.timer"));
+}
+
+#[test]
 fn deleting_the_member_trigger_dismisses_completion_before_enter() {
     let mut app = launch(Root::of::<CompletionLayout>());
     app.wait_for("id:editor").unwrap();

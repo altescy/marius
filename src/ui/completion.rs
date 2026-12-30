@@ -139,8 +139,9 @@ impl Menu {
         };
         // A server response for an already filtered member prefix may
         // omit candidates which become relevant again on backspace.
-        if request.trigger == EditorCompletionTrigger::Character
-            && !query.starts_with(&request.query)
+        // A refresh via show_completions is Invoked, even when the
+        // original request was triggered by a dot.
+        if request.trigger != EditorCompletionTrigger::Typing && !query.starts_with(&request.query)
         {
             self.close();
             api.show_completions();

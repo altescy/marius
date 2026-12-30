@@ -247,7 +247,7 @@ fn CompletionLayout() -> impl IntoElement {
                                 documentation,
                                 sort_text: None,
                             };
-                            let items = if request.position.line > 0 {
+                            let mut items = if request.position.line > 0 {
                                 vec![
                                     item("sqrt", Some("Return the square root of x.".into())),
                                     item("isqrt", None),
@@ -265,6 +265,8 @@ fn CompletionLayout() -> impl IntoElement {
                                     ),
                                 ]
                             };
+                            // Simulate a server that only returns matches for this prefix.
+                            items.retain(|item| item.label.starts_with(&request.query));
                             menu.present(request.id, items);
                         }),
                 )
