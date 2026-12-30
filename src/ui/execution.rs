@@ -205,7 +205,7 @@ impl Session {
         self.widgets.clear();
         self.rows.with_untracked(|rows| {
             for row in rows.values() {
-                row.last_run.set(None);
+                row.set_last_run(None);
             }
         });
         rt.submitted.update(VecDeque::clear);
@@ -500,8 +500,8 @@ impl Session {
                     previous.update_display(&output);
                 }
             });
-            row.table_rows.update(|tables| {
-                tables.remove(&index);
+            row.output_view.update(|view| {
+                view.table_rows.remove(&index);
             });
             self.document_changed(Some(row));
         }
@@ -568,9 +568,8 @@ impl Session {
         }
         if matches!(event, Event::Started(_)) {
             row.reset_output_view();
-        }
-        if matches!(event, Event::Started(_) | Event::Finished(..)) {
-            row.last_run.set(completed);
+        } else if matches!(event, Event::Finished(..)) {
+            row.set_last_run(completed);
         }
         row.cell.update(|cell| match event {
             Event::Started(_) => {
@@ -581,7 +580,7 @@ impl Session {
                 cell.count = None;
             }
             Event::Clear(_) => {
-                row.table_rows.update(|tables| tables.clear());
+                row.output_view.update(|view| view.table_rows.clear());
                 cell.outputs.clear();
             }
             Event::Output(_, output) => cell.append_output(output),

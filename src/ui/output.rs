@@ -34,7 +34,7 @@ pub(super) fn render(session: Session, row: Row) -> impl IntoElement {
                         .w(px(super::cell::GUTTER))
                         .items_center()
                         .child(dynamic(move || {
-                            let icon = if row.collapsed.get() {
+                            let icon = if row.collapsed() {
                                 Icon::Right
                             } else {
                                 Icon::Chevron
@@ -51,7 +51,7 @@ pub(super) fn render(session: Session, row: Row) -> impl IntoElement {
                 .child(
                     view().flex_1().min_w(px(0.0)).child(
                         when(
-                            move || row.collapsed.get(),
+                            move || row.collapsed(),
                             move || {
                                 view().flex_row().child(button(
                                     "show-output",
@@ -61,7 +61,7 @@ pub(super) fn render(session: Session, row: Row) -> impl IntoElement {
                                             n => format!("{n} outputs hidden"),
                                         })
                                     },
-                                    move || row.collapsed.set(false),
+                                    move || row.toggle_output(),
                                 ))
                             },
                         )

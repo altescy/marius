@@ -75,7 +75,7 @@ impl Session {
 
     fn detach(self, row: Row) -> Box<Detached> {
         self.runtime.forget_displays(row.id);
-        row.last_run.set(None);
+        row.set_last_run(None);
         row.diagnostics.set(Vec::new());
         // Reactivating a removed cell must not accept a pending kernel
         // response for its old session ID. Keep its on-disk ID intact.
@@ -127,7 +127,6 @@ impl Session {
                 let row = self.rows.with_untracked(|rows| rows[&id]);
                 self.runtime.forget_displays(id);
                 row.reset_output_view();
-                row.last_run.set(None);
                 cell.update(|cell| {
                     if let Some(kind) = &mut kind {
                         std::mem::swap(kind, &mut cell.kind);
@@ -313,7 +312,7 @@ impl Session {
         {
             self.reset_cell(None);
         } else {
-            row.last_run.set(None);
+            row.set_last_run(None);
         }
     }
 

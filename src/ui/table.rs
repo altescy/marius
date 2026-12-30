@@ -222,13 +222,14 @@ pub(super) fn inline(
     let table = stored(Arc::new(data));
     let initial = rows.min(PREVIEW_ROWS);
     let shown = computed(move || {
-        row.table_rows
-            .with(|tables| tables.get(&index).copied())
+        row.output_view
+            .with(|view| view.table_rows.get(&index).copied())
             .unwrap_or(initial)
             .min(rows)
     });
     let resize = move |count: usize| {
-        row.table_rows.update(|tables| {
+        row.output_view.update(|view| {
+            let tables = &mut view.table_rows;
             if count == initial {
                 tables.remove(&index);
             } else {

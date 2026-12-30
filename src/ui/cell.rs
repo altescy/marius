@@ -264,7 +264,9 @@ fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement 
         if row.cell.with(marius::notebook::Cell::output_is_stale) {
             return Some(Activity::Stale);
         }
-        row.last_run.get().map(Activity::Finished)
+        row.output_view
+            .with(|view| view.last_run)
+            .map(Activity::Finished)
     });
     view()
         .flex_row()

@@ -141,7 +141,7 @@ fn DiagnosticNotebook() -> impl IntoElement {
         let toggle = move |i: usize| {
             let row = session.rows.with_untracked(|rows| rows[i]);
             if i == 0 {
-                row.last_run.set(Some(marius::kernel::Outcome::Completed));
+                row.set_last_run(Some(marius::kernel::Outcome::Completed));
             }
             row.diagnostics.update(|items| {
                 if !items.is_empty() {
