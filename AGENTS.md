@@ -12,7 +12,7 @@
 - Stage the pinned editor helpers once with `uv pip install --no-config --only-binary :all: --no-deps --target target/editor-tools -r packaging/editor-tools.txt` before running from source or testing Python integration. Repeat when the pins change. The macOS packaging script stages them automatically.
 - Run the desktop app with `cargo run --locked`. Use `cargo run --locked --release` for interactive performance checks.
 - Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` before handing off code changes.
-- Add model tests beside the behavior they cover. Use the NSH headless harness in `src/ui/tests.rs` for cell recycling and layout regressions. Keep focus, shortcut and composition tests in `src/ui/tests/input.rs`.
+- Add model tests beside the behavior they cover. Use the shared NSH headless harness in `src/ui/tests.rs` and add regression cases by feature under `src/ui/tests/`. Keep focus, shortcut and composition tests in `src/ui/tests/input.rs`.
 - Check native menu changes in the desktop app and cover file shortcuts and the Linux popup in headless tests. Check both appearances when changing colors.
 - For changes to focus, shortcuts or composition, also exercise the native desktop app. Distinguish simulated input from physical IME behavior when reporting results.
 - For kernel, file-format or Python tooling changes, run the opt-in integration suite below. It starts loopback kernels and an authenticated Jupyter Server, runs ty and Ruff, and checks uv provisioning in a temporary directory. Package downloads may require network access. The full UI round trip uses a Unix virtual environment layout.
