@@ -41,6 +41,19 @@ an error in the last cell. The edit measurement includes the typing delay
 and can overlap with completion. The fresh open includes file loading,
 tool discovery and language server startup without a typing delay.
 
+For focused release measurements, run
+`cargo test --locked --release <name> -- --ignored --nocapture --test-threads=1`
+with one of these test names at a time.
+
+- `notebook_sync_analysis_timings` measures ty diagnostics after inserting,
+  editing and removing cells, plus a completion request, over four cycles
+  on 5,000 code cells. Removal also restores the first cell's source.
+- `ruff_input_analysis_timings` measures serialization of 5,000 cells without
+  starting Ruff. It reports the median of 31 samples.
+- `outline_typing_analysis_timings` measures 60 simulated keystrokes with a
+  pinned outline and Python analysis disabled. It reports the median and
+  95th percentile at 100, 1,000 and 5,000 cells.
+
 For a more realistic workload on macOS or Linux, use the integration
 environment above and run
 
