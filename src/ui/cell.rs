@@ -482,7 +482,7 @@ fn preview(
                 .into_element();
             }
             if kind == Kind::Code {
-                return super::lines::code(source.as_str(), language(session, kind));
+                return super::lines::code(source, language(session, kind));
             }
             if kind == Kind::Markdown {
                 markdown(session, row.id, at, revision, source)
