@@ -176,3 +176,52 @@ fn kernel_reselection_and_cancelled_switch_keep_live_variables() {
     }
     app.wait_for("text:Disconnected").unwrap();
 }
+
+#[test]
+#[ignore = "requires local sockets"]
+fn editing_server_settings_invalidates_results_and_pending_requests() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let (received, pending) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for i in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            assert!(stream.read(&mut buf).unwrap() > 0);
+            if i == 1 {
+                received.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            let data = json!({"kernelspecs":{format!("python{i}"):{"spec":{"language":"python"}}}})
+                .to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                data.len(),
+                data
+            )
+            .unwrap();
+        }
+    });
+    let mut app = launch(crate::root());
+    app.press("id:environment").unwrap();
+    app.choose_menu_item("Connect to Jupyter Server…").unwrap();
+    app.type_text("id:server-url", &address).unwrap();
+    app.press("id:fetch-kernels").unwrap();
+    app.wait_for("id:kernel-0").unwrap();
+    app.type_text("id:server-token", "test-only").unwrap();
+    assert_eq!(app.screen().count("id:kernel-0").unwrap(), 0);
+    app.press("id:fetch-kernels").unwrap();
+    pending.recv_timeout(Duration::from_secs(5)).unwrap();
+    app.type_text("id:server-url", "other/").unwrap();
+    assert!(!app.shows("Looking for kernels…"));
+    release.send(()).unwrap();
+    app.press("id:fetch-kernels").unwrap();
+    app.wait_for("text:python2 · python").unwrap();
+    server.join().unwrap();
+    assert!(!app.shows("python1 · python"));
+    app.type_text("id:server-url", "third/").unwrap();
+    assert_eq!(app.screen().count("id:kernel-0").unwrap(), 0);
+}

@@ -62,7 +62,8 @@ program. Review the command and working directory before running it.
    unless the server runs on the loopback interface, such as
    `http://127.0.0.1:8888/`. Enter any token in the separate token field.
 3. Choose **List kernels**, select a kernel and confirm the destination
-   when you first run a cell.
+   when you first run a cell. If you edit either field, choose **List
+   kernels** again to refresh the results.
 
 Marius sends the code you run and live widget changes to the server.
 The notebook file stays local. Relative paths in your code refer to files
