@@ -152,12 +152,25 @@ impl Session {
         self.file.changed();
     }
 
+    fn can_replay(self, redo: bool) -> bool {
+        self.history
+            .with(|history| match history.next_operation(redo) {
+                Some(Edit::State {
+                    cell,
+                    kind: Some(_),
+                    ..
+                }) => !self.runtime.dispatched(cell.with_untracked(|c| c.id)),
+                Some(_) => true,
+                None => false,
+            })
+    }
+
     pub fn can_undo_cell(self) -> bool {
-        self.history.with(|history| history.can_undo())
+        self.can_replay(false)
     }
 
     pub fn can_redo_cell(self) -> bool {
-        self.history.with(|history| history.can_redo())
+        self.can_replay(true)
     }
 
     pub fn undo_cell(self) {
@@ -169,6 +182,9 @@ impl Session {
     }
 
     fn replay(self, redo: bool) {
+        if !self.can_replay(redo) {
+            return;
+        }
         batch(|| {
             let index = self.history.with(|history| {
                 if redo {
@@ -259,7 +275,7 @@ impl Session {
 
     pub fn change_kind(self, kind: Kind) {
         let row = self.current();
-        if row.cell.with_untracked(|cell| cell.kind == kind) {
+        if self.runtime.dispatched(row.id) || row.cell.with_untracked(|cell| cell.kind == kind) {
             return;
         }
         if kind == Kind::Code

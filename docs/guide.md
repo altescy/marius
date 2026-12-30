@@ -90,7 +90,10 @@ cell and run from top to bottom.
 The counter shows the current code cell and the total for the chosen
 range. Marius uses the code as it was
 when you started the run. It skips cells you delete or convert to another
-type before their turn. An error stops the rest of the batch.
+type before their turn. Once Marius sends a cell to the kernel, you can
+edit its source but must wait for execution to finish before changing its
+type, including through cell undo or redo. An error stops the rest of
+the batch.
 
 During execution, **▶▶** changes to **■**. Click it to interrupt the
 running cell and cancel pending runs in this window. You can still use

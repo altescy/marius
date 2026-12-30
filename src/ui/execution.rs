@@ -160,6 +160,12 @@ impl Runtime {
         });
     }
 
+    // The head is already dispatched, even before Started arrives.
+    pub fn dispatched(self, id: CellId) -> bool {
+        self.submitted
+            .with(|q| q.front().is_some_and(|s| s.cell == id))
+    }
+
     pub fn queued(self, id: CellId) -> bool {
         self.submitted
             .with(|requests| requests.iter().any(|entry| entry.cell == id))

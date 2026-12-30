@@ -186,6 +186,14 @@ pub(super) fn cell_controls(s: Session) -> impl IntoElement {
         .border_color(theme::BORDER)
         .child(
             control("kind", "Change cell type", move || change_kind_menu(s))
+                .disabled(move || s.runtime.dispatched(s.current().id))
+                .opacity(move || {
+                    if s.runtime.dispatched(s.current().id) {
+                        0.45_f32
+                    } else {
+                        1.0
+                    }
+                })
                 .w(auto())
                 .h(px(26.0))
                 .px(px(8.0))

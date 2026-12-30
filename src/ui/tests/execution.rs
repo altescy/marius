@@ -447,3 +447,29 @@ fn run_all_requires_a_nonempty_code_cell_even_when_another_cell_is_selected() {
     app.press_key("r").unwrap();
     assert!(!enabled(&app));
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
+fn active_cell_type_is_locked_even_for_history_replay() {
+    let mut doc = Document::blank();
+    doc.cells[0].edit("from pathlib import Path\nimport time\nprint('first', flush=True)\nfor _ in range(500):\n    if Path('resume').exists():\n        break\n    time.sleep(0.02)\nprint('second')");
+    let (mut app, tmp) = open_python_notebook(doc);
+    for key in ["m", "y", "mod+enter"] {
+        app.press_key(key).unwrap();
+    }
+    app.wait_for_within("text:first", Duration::from_secs(35))
+        .unwrap();
+    for key in ["m", "y", "z"] {
+        app.press_key(key).unwrap();
+    }
+    assert!(app.shows("first"));
+    std::fs::write(tmp.path().join("resume"), "").unwrap();
+    app.wait_for("id:completed-1").unwrap();
+    app.press_key("mod+s").unwrap();
+    app.wait_for("text:analysis.ipynb").unwrap();
+    let doc = Document::open(&tmp.path().join("analysis.ipynb")).unwrap();
+    assert_eq!(doc.cells[0].outputs[0].0["text"], "first\nsecond\n");
+    app.press_key("z").unwrap();
+    assert!(app.shows("MD"));
+}
