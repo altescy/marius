@@ -82,19 +82,27 @@ impl Submission {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Disconnected,
+    Confirming,
+    Starting,
+    Idle,
+    Running(CellId),
+    // None while the next request is in flight, before Started.
+    Interrupting(Option<CellId>),
+    Closing,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Runtime {
     client: Stored<Option<Client>>,
     generation: Stored<u64>,
-    choosing: Signal<bool>,
-    stopping: Signal<bool>,
+    phase: Signal<Phase>,
     displays: Stored<HashMap<String, Vec<(CellId, usize)>>>,
     // Only the front request reaches the kernel. The rest remain cancellable here.
     submitted: Signal<VecDeque<Submission>>,
     pub pending: Memo<usize>,
-    pub running: Signal<Option<CellId>>,
-    connected: Signal<bool>,
-    ready: Signal<bool>,
 }
 
 impl Runtime {
@@ -103,25 +111,32 @@ impl Runtime {
         Self {
             client: stored(None),
             generation: stored(0),
-            choosing: signal(false),
-            stopping: signal(false),
+            phase: signal(Phase::Disconnected),
             displays: stored(HashMap::new()),
             submitted,
             pending: computed(move || submitted.with(VecDeque::len)),
-            running: signal(None),
-            connected: signal(false),
-            ready: signal(false),
         }
     }
 
     pub fn generation(self) -> u64 {
         self.generation.get()
     }
-    pub fn choosing(self) -> bool {
-        self.choosing.get()
+    pub fn changing_connection(self) -> bool {
+        matches!(self.phase.get(), Phase::Confirming | Phase::Closing)
     }
+
     pub fn connected(self) -> bool {
-        self.connected.get()
+        matches!(
+            self.phase.get(),
+            Phase::Starting | Phase::Idle | Phase::Running(_) | Phase::Interrupting(_)
+        )
+    }
+
+    pub fn running(self) -> Option<CellId> {
+        match self.phase.get() {
+            Phase::Running(id) | Phase::Interrupting(Some(id)) => Some(id),
+            _ => None,
+        }
     }
 
     pub fn progress(self) -> Option<(usize, usize)> {
@@ -130,11 +145,11 @@ impl Runtime {
     }
 
     fn starting(self) -> bool {
-        self.connected.get() && !self.ready.get()
+        self.phase.get() == Phase::Starting
     }
 
     pub fn stopping(self) -> bool {
-        self.stopping.get()
+        matches!(self.phase.get(), Phase::Interrupting(_) | Phase::Closing)
     }
 
     fn interrupt_active(self) {
@@ -160,21 +175,17 @@ impl Runtime {
     }
 
     pub fn status(self) -> String {
-        if self.stopping.get() {
-            "Stopping…".into()
-        } else if self.starting() {
-            "Starting kernel…".into()
-        } else if self.running.get().is_some() {
-            match self.pending.get().saturating_sub(1) {
+        match self.phase.get() {
+            Phase::Disconnected => "Disconnected".into(),
+            Phase::Confirming => "Confirming…".into(),
+            Phase::Starting => "Starting kernel…".into(),
+            Phase::Closing | Phase::Interrupting(_) => "Stopping…".into(),
+            Phase::Running(_) => match self.pending.get().saturating_sub(1) {
                 0 => "Running".into(),
                 queued => format!("Running · {queued} queued"),
-            }
-        } else if self.pending.get() > 0 {
-            "Queued".into()
-        } else if self.connected.get() {
-            "Idle".into()
-        } else {
-            "Disconnected".into()
+            },
+            Phase::Idle if self.pending.get() > 0 => "Queued".into(),
+            Phase::Idle => "Idle".into(),
         }
     }
 }
@@ -192,19 +203,22 @@ impl Session {
             }
         });
         rt.submitted.update(VecDeque::clear);
-        rt.running.set(None);
-        rt.stopping.set(false);
-        rt.ready.set(false);
-        rt.connected.set(false);
+        rt.phase.set(Phase::Disconnected);
     }
 
     pub async fn close_connection(self) {
         let client = self.runtime.client.replace(None);
         self.reset_kernel();
-        if let Some(client) = client
-            && let Err(error) = client.close().await
-        {
-            message(format!("Could not shut down the kernel cleanly. {error:#}"));
+        if let Some(client) = client {
+            let rt = self.runtime;
+            let generation = rt.generation();
+            rt.phase.set(Phase::Closing);
+            if let Err(error) = client.close().await {
+                message(format!("Could not shut down the kernel cleanly. {error:#}"));
+            }
+            if rt.generation() == generation {
+                rt.phase.set(Phase::Disconnected);
+            }
         }
     }
     pub fn send_widget(self, msg: jupyter_protocol::CommMsg) {
@@ -216,29 +230,56 @@ impl Session {
     }
     pub fn can_interrupt(self) -> bool {
         let rt = self.runtime;
-        rt.ready.get() && rt.pending.get() > 0 && !rt.stopping()
+        matches!(rt.phase.get(), Phase::Idle | Phase::Running(_)) && rt.pending.get() > 0
     }
 
     pub fn interrupt(self) {
         if !self.can_interrupt() {
             return;
         }
-        self.runtime.stopping.set(true);
+        self.runtime
+            .phase
+            .set(Phase::Interrupting(self.runtime.running()));
         self.runtime.submitted.update(|queue| queue.truncate(1));
         // Between cells the next request may be in flight. The kernel ignores
         // interrupts while idle, so wait for Started in that case.
-        if self.runtime.running.get_untracked().is_some() {
+        if self.runtime.running().is_some() {
             self.runtime.interrupt_active();
         }
     }
 
+    pub(super) fn confirm_reset(
+        self,
+        title: &'static str,
+        action: &'static str,
+        description: String,
+        on_confirm: impl FnOnce() + 'static,
+    ) {
+        let generation = self.runtime.generation();
+        self.owner.run(|| {
+            spawn(async move {
+                let choice = alert_dialog()
+                    .title(title)
+                    .description(description)
+                    .cancel("cancel", "Cancel")
+                    .action("confirm", action)
+                    .show()
+                    .await;
+                if generation == self.runtime.generation()
+                    && matches!(choice, Ok(answer) if answer.action.as_deref() == Some("confirm"))
+                {
+                    on_confirm();
+                }
+            })
+        });
+    }
+
     pub fn restart(self) {
         let rt = self.runtime;
-        if !rt.connected.get_untracked() {
+        if !rt.connected() {
             message("Run a code cell to start a kernel.");
             return;
         }
-        let generation = rt.generation();
         let Some(target) = self.target() else {
             return;
         };
@@ -253,22 +294,9 @@ impl Session {
         let description = format!(
             "This stops running code, drops queued cells and clears kernel variables. Notebook outputs stay visible.\n\n{details}"
         );
-        self.owner.run(|| {
-            spawn(async move {
-                let choice = alert_dialog()
-                    .title(title)
-                    .description(description)
-                    .cancel("cancel", "Cancel")
-                    .action("restart", "Restart")
-                    .show()
-                    .await;
-                if matches!(choice, Ok(answer) if answer.action.as_deref() == Some("restart"))
-                    && generation == rt.generation()
-                {
-                    self.reset_kernel();
-                    self.connect(target);
-                }
-            })
+        self.confirm_reset(title, "Restart", description, move || {
+            self.reset_kernel();
+            self.connect(target);
         });
     }
 
@@ -287,7 +315,7 @@ impl Session {
 
     pub fn can_run_range(self, range: RunRange) -> bool {
         let rt = self.runtime;
-        if rt.choosing() || rt.starting() || rt.pending.get() != 0 {
+        if rt.changing_connection() || rt.starting() || rt.pending.get() != 0 {
             return false;
         }
         let indices = range.indices(self);
@@ -319,10 +347,10 @@ impl Session {
 
     fn submit(self, entries: VecDeque<Submission>, action: AfterRun, range: Option<RunRange>) {
         let rt = self.runtime;
-        if rt.choosing() || rt.stopping.get_untracked() {
+        if rt.changing_connection() || rt.stopping() {
             return;
         }
-        if rt.connected.get_untracked() {
+        if rt.connected() {
             self.enqueue(entries, action);
             return;
         }
@@ -331,7 +359,7 @@ impl Session {
             return;
         };
         let generation = rt.generation();
-        rt.choosing.set(true);
+        rt.phase.set(Phase::Confirming);
         self.owner.run(|| {
             spawn(async move {
                 let (title, mut description) = super::kernels::confirmation(&target);
@@ -345,12 +373,14 @@ impl Session {
                     .action("run", "Run")
                     .show()
                     .await;
-                rt.choosing.set(false);
-                if generation == rt.generation()
-                    && matches!(choice, Ok(answer) if answer.action.as_deref() == Some("run"))
-                {
+                if generation != rt.generation() {
+                    return;
+                }
+                if matches!(choice, Ok(answer) if answer.action.as_deref() == Some("run")) {
                     self.connect(target);
                     self.enqueue(entries, action);
+                } else {
+                    rt.phase.set(Phase::Disconnected);
                 }
             })
         });
@@ -408,7 +438,7 @@ impl Session {
         let generation = rt.generation.get();
         let (client, mut events, worker) = kernel::session(launch);
         rt.client.replace(Some(client));
-        rt.connected.set(true);
+        rt.phase.set(Phase::Starting);
         spawn(async move {
             let task = background(worker);
             // Coalesce bursts into one reactive update without delaying isolated events.
@@ -478,20 +508,21 @@ impl Session {
                 return;
             }
             Event::Ready => {
-                rt.ready.set(true);
+                rt.phase.set(Phase::Idle);
                 return;
             }
             Event::Started(id) => {
-                rt.running.set(Some(id));
-                if rt.stopping.get_untracked() {
+                if rt.stopping() {
+                    rt.phase.set(Phase::Interrupting(Some(id)));
                     rt.interrupt_active();
+                } else {
+                    rt.phase.set(Phase::Running(id));
                 }
                 id
             }
             Event::Output(id, _) | Event::Display(id, ..) | Event::Clear(id) => id,
             Event::Finished(id, _, outcome) => {
-                rt.running.set(None);
-                rt.stopping.set(false);
+                rt.phase.set(Phase::Idle);
                 rt.submitted.update(|queue| {
                     if let Some(entry) = queue.pop_front() {
                         debug_assert_eq!(entry.cell, id);

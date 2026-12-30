@@ -19,6 +19,26 @@ pub(super) enum Choice {
 }
 
 impl Choice {
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            // Keep distinct virtual environments even when python is a symlink.
+            (Self::Python(a), Self::Python(b)) => a == b,
+            (Self::Local(a), Self::Local(b)) => a == b,
+            (Self::Remote(a), Self::Remote(b)) => {
+                a.name == b.name && a.server.same_connection(&b.server)
+            }
+            _ => false,
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Python(path) => path.display().to_string(),
+            Self::Local(spec) => spec.file.display().to_string(),
+            Self::Remote(k) => format!("{} · {}", k.server.address(), k.name),
+        }
+    }
+
     fn details(&self) -> (&str, &str) {
         match self {
             Self::Python(_) => ("python3", "python"),
@@ -118,7 +138,9 @@ impl Session {
                 if origin != self.file.directory() {
                     return;
                 }
-                if !self.runtime.connected() && !self.runtime.choosing() && !kernels.explicit.get()
+                if !self.runtime.connected()
+                    && !self.runtime.changing_connection()
+                    && !kernels.explicit.get()
                 {
                     if let Some((name, language)) = self
                         .file
@@ -226,9 +248,33 @@ impl Session {
     }
 
     pub fn choose_kernel(self, choice: Choice) {
-        if self.runtime.pending.get_untracked() > 0 || self.runtime.choosing() {
+        if self
+            .kernels
+            .choice
+            .with(|current| current.as_ref().is_some_and(|c| c.same_target(&choice)))
+        {
+            self.kernels.explicit.replace(true);
+            return;
+        }
+        if self.runtime.pending.get_untracked() > 0 || self.runtime.changing_connection() {
             return message("Finish running cells before changing kernels.");
         }
+        if self.runtime.connected() {
+            let description = format!(
+                "Switch to {}?\n\nThe current kernel will stop and its variables will be lost. Notebook outputs stay visible.",
+                choice.description()
+            );
+            self.confirm_reset("Switch kernel?", "Switch", description, move || {
+                if self.runtime.pending.get_untracked() == 0 {
+                    self.apply_kernel(choice);
+                }
+            });
+        } else {
+            self.apply_kernel(choice);
+        }
+    }
+
+    pub(super) fn apply_kernel(self, choice: Choice) {
         self.reset_kernel();
         if let Choice::Python(path) = &choice {
             self.kernels.remember(path.clone());

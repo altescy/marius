@@ -245,7 +245,7 @@ impl Windows {
                         && !s.file.dirty()
                         && s.is_blank()
                         && !s.runtime.connected()
-                        && !s.runtime.choosing()
+                        && !s.runtime.changing_connection()
                         && !s.kernels.creating.get_untracked()
                         && !s.server_open.get_untracked()
                 })
@@ -353,7 +353,7 @@ async fn finish(books: &[(WindowRef, Session)]) -> bool {
             .any(|((_, s), &(revision, pending))| {
                 s.file.revision.get_untracked() != revision
                     || s.runtime.pending.get_untracked() > pending
-                    || s.runtime.choosing()
+                    || s.runtime.changing_connection()
             })
     };
     if !changed() {

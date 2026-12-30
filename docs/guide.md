@@ -22,7 +22,8 @@ and keep all the windows and kernels open.
 
 A kernel runs the code in your notebook and keeps variables available
 between cells. Open the kernel menu at the bottom right to choose where
-your code runs.
+your code runs. Selecting the current kernel again keeps your variables.
+Switching away from a connected kernel asks for confirmation.
 
 ### Local Python
 

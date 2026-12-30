@@ -335,8 +335,7 @@ impl Session {
         self.file.origin.replace(Some(origin));
         self.file.saved.set(revision);
         if path_changed {
-            if self.file.directory() != directory && self.runtime.running.get_untracked().is_none()
-            {
+            if self.file.directory() != directory && self.runtime.running().is_none() {
                 self.assist.reset();
                 self.discover();
             } else {

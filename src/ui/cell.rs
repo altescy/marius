@@ -240,7 +240,7 @@ enum Activity {
 
 fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement {
     let activity = computed(move || {
-        if session.runtime.running.get() == Some(row.id) {
+        if session.runtime.running() == Some(row.id) {
             return Some(Activity::Running);
         }
         if session.runtime.queued(row.id) {

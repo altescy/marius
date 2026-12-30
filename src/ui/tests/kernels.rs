@@ -132,3 +132,47 @@ fn non_python_notebooks_do_not_default_to_python() {
     app.wait_for("text:julia.ipynb").unwrap();
     app.wait_for("text:Choose kernel").unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel"]
+fn kernel_reselection_and_cancelled_switch_keep_live_variables() {
+    use nsh_testing::DialogAnswer;
+    let mut doc = Document::blank();
+    doc.cells[0].edit("value = 42");
+    doc.cells
+        .push(Cell::new(CellId(2), "print(value)".into(), Kind::Code));
+    let (mut app, tmp) = open_python_notebook(doc);
+    app.press_key("shift+enter").unwrap();
+    app.wait_for_within("id:completed-1", Duration::from_secs(35))
+        .unwrap();
+    app.answer_dialogs_myself();
+    app.press("id:environment").unwrap();
+    let checked = app
+        .menu()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.checked == Some(true))
+        .unwrap();
+    app.choose_menu_item(&checked.label).unwrap();
+    assert!(app.shows("Idle") && app.pending_dialog().is_none());
+    let other = tmp.path().join("other-python");
+    std::fs::write(&other, "").unwrap();
+    for answer in ["Cancel", "Switch"] {
+        app.on_open_dialog(vec![other.clone()]).unwrap();
+        app.press("id:environment").unwrap();
+        app.choose_menu_item("Choose Python executable…").unwrap();
+        assert_eq!(
+            app.pending_dialog().unwrap().title.as_deref(),
+            Some("Switch kernel?")
+        );
+        app.answer_dialog(DialogAnswer::Press(answer.into()))
+            .unwrap();
+        if answer == "Cancel" {
+            app.press("id:run").unwrap();
+            app.wait_for("id:completed-2").unwrap();
+            assert!(app.shows("42"));
+        }
+    }
+    app.wait_for("text:Disconnected").unwrap();
+}
