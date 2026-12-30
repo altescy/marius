@@ -166,8 +166,8 @@ impl Active {
                 }
             }
             content if is_idle(&content) => self.idle = true,
-            content => {
-                if let Some(output) = response::output(content)? {
+            mut content => {
+                if let Some(output) = response::output(&mut content)? {
                     if self.clear {
                         tx.send(Event::Clear(self.cell)).await?;
                         self.clear = false;
@@ -230,16 +230,14 @@ async fn run(
                 kernel.send(comm.into()).await?;
             }
             message = kernel.read() => {
-                let message = message?;
+                let mut message = message?;
                 // A display can be updated by another request or an idle callback.
                 if let Content::UpdateDisplayData(update) = message.content {
                     if let Some(id) = update.transient.display_id.filter(|s| !s.is_empty()) {
-                        let output = Output::new(serde_json::json!({
-                            "output_type":"display_data", "data":update.data, "metadata":update.metadata
-                        }));
+                        let output = Output::new(response::display(update.data, update.metadata)?);
                         tx.send(Event::UpdateDisplay(id, output)).await?;
                     }
-                } else if let Some(change) = captures.route(&message)? {
+                } else if let Some(change) = captures.route(&mut message)? {
                     tx.send(Event::Widget(change)).await?;
                 } else if let Some(current) = &mut active
                     && current.receive(message, tx).await?
