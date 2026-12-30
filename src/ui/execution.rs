@@ -101,6 +101,7 @@ pub(super) struct Runtime {
     // Only the front request reaches the kernel. The rest remain cancellable here.
     submitted: Signal<VecDeque<Submission>>,
     pub pending: Memo<usize>,
+    pub directory: Signal<Option<std::path::PathBuf>>,
 }
 
 impl Runtime {
@@ -113,6 +114,7 @@ impl Runtime {
             displays: stored(HashMap::new()),
             submitted,
             pending: computed(move || submitted.with(VecDeque::len)),
+            directory: signal(None),
         }
     }
 
@@ -208,6 +210,7 @@ impl Session {
         });
         rt.submitted.update(VecDeque::clear);
         rt.phase.set(Phase::Disconnected);
+        rt.directory.set(None);
     }
 
     pub async fn close_connection(self) {
@@ -440,6 +443,11 @@ impl Session {
         let rt = self.runtime;
         rt.generation.with(|n| *n += 1);
         let generation = rt.generation.get();
+        rt.directory.set(match &launch {
+            Target::Python(python) => Some(python.directory.clone()),
+            Target::Installed(_, directory) => Some(directory.clone()),
+            Target::Remote(_) => None,
+        });
         let (client, mut events, worker) = kernel::session(launch);
         rt.client.replace(Some(client));
         rt.phase.set(Phase::Starting);

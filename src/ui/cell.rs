@@ -206,29 +206,43 @@ fn gap(session: Session, after: Option<CellId>) -> impl IntoElement {
 }
 
 fn open_notebook(session: Session) -> impl IntoElement {
-    view().items_center().mt(px(12.0)).child(
-        toolbar::control("open-notebook", "Open notebook", move || {
-            session.choose_notebook()
-        })
-        .w(auto())
-        .px(px(10.0))
-        .gap(px(8.0))
-        .child(Icon::Folder.draw(17.0, theme::ACCENT))
+    view()
+        .items_center()
+        .mt(px(12.0))
+        .gap(px(10.0))
         .child(
-            text("Open Notebook…")
-                .text_size(px(13.0))
-                .text_color(theme::TEXT),
-        )
-        .child(
-            text(if nsh_core::element::apple_keys() {
-                "⌘O"
-            } else {
-                "Ctrl+O"
-            })
+            text(format!(
+                "{}  Run and advance     ·     {}  Commands",
+                nsh_core::element::key_label("shift+enter"),
+                nsh_core::element::key_label(super::shortcuts::PALETTE)
+            ))
+            .test_id("start-hints")
             .text_size(px(12.0))
             .text_color(theme::TEXT_SECONDARY),
-        ),
-    )
+        )
+        .child(
+            toolbar::control("open-notebook", "Open notebook", move || {
+                session.choose_notebook()
+            })
+            .w(auto())
+            .px(px(10.0))
+            .gap(px(8.0))
+            .child(Icon::Folder.draw(17.0, theme::ACCENT))
+            .child(
+                text("Open Notebook…")
+                    .text_size(px(13.0))
+                    .text_color(theme::TEXT),
+            )
+            .child(
+                text(if nsh_core::element::apple_keys() {
+                    "⌘O"
+                } else {
+                    "Ctrl+O"
+                })
+                .text_size(px(12.0))
+                .text_color(theme::TEXT_SECONDARY),
+            ),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq)]

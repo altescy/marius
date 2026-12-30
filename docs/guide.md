@@ -30,7 +30,9 @@ outputs, execution counts and notebook metadata also count as edits.
 A kernel runs the code in your notebook and keeps variables available
 between cells. Open the kernel menu at the bottom right to choose where
 your code runs. Selecting the current kernel again keeps your variables.
-Switching away from a connected kernel asks for confirmation.
+Switching away from a connected kernel asks for confirmation. Hover over
+the kernel name to see the full interpreter path, kernelspec path or
+remote destination.
 
 ### Local Python
 
@@ -49,7 +51,9 @@ Marius looks for `.venv` in the notebook folder and then its parents,
 followed by the active virtual environment, Python interpreters from
 installed kernelspecs and Python on PATH. Check the suggested interpreter
 before you run code. **Save As…** keeps a running local kernel in its
-original working directory. Restart it to use the new notebook folder.
+original working directory. A warning icon beside the kernel name
+indicates that the folders differ. Hover to check the launch folder.
+Restart the kernel to use the new notebook folder.
 
 Try entering `x = 21` in a code cell and pressing **Shift+Enter**. Check
 the interpreter and working directory before confirming the first run.

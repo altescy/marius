@@ -58,7 +58,9 @@ impl Choice {
                     .unwrap_or("Python"),
             ),
             Self::Local(spec) => ("", spec.name.as_str()),
-            Self::Remote(kernel) => ("Remote · ", kernel.name.as_str()),
+            Self::Remote(kernel) => {
+                return format!("Remote · {} · {}", kernel.server.host(), kernel.name);
+            }
         };
         format!("{prefix}{}", name.chars().take(20).collect::<String>())
     }
@@ -70,6 +72,7 @@ pub(super) struct Kernels {
     catalog: Stored<Catalog>,
     explicit: Stored<bool>,
     label: Signal<String>,
+    description: Signal<String>,
     pub language: Signal<String>,
     pub creating: Signal<bool>,
 }
@@ -81,6 +84,7 @@ impl Kernels {
             catalog: stored(Catalog::default()),
             explicit: stored(false),
             label: signal("Choose kernel".into()),
+            description: signal("Choose kernel or interpreter".into()),
             language: signal("python".into()),
             creating: signal(false),
         }
@@ -107,6 +111,10 @@ impl Kernels {
                 .as_ref()
                 .map_or_else(|| "Choose kernel".into(), Choice::label),
         );
+        self.description.set(choice.as_ref().map_or_else(
+            || "Choose kernel or interpreter".into(),
+            Choice::description,
+        ));
         self.language.set(
             choice
                 .as_ref()
@@ -126,6 +134,23 @@ impl Kernels {
 }
 
 impl Session {
+    pub fn working_directory_changed(self) -> bool {
+        self.runtime
+            .directory
+            .with(|d| d.as_ref().is_some_and(|dir| *dir != self.file.directory()))
+    }
+
+    pub fn kernel_description(self) -> String {
+        let mut label = self.kernels.description.get();
+        if let Some(dir) = self.runtime.directory.get() {
+            label.push_str(&format!("\nWorking folder: {}", dir.display()));
+            if self.working_directory_changed() {
+                label.push_str("\nRestart to use the new notebook folder.");
+            }
+        }
+        label
+    }
+
     pub fn discover(self) {
         let origin = self.file.directory();
         let directory = origin.clone();

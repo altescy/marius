@@ -373,3 +373,63 @@ fn hover_insertion_preserves_layout_and_targets_the_gap_after_recycling() {
     assert!(app.shows("Cell 1 of 1002"));
     assert!(app.shows("Raw"));
 }
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires staged Marius editor tools and MARIUS_TEST_PYTHON"]
+fn compact_footer_preserves_edit_mode_with_many_diagnostics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("research-data-science-python/bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let python = dir.join("python");
+    std::os::unix::fs::symlink(std::env::var_os("MARIUS_TEST_PYTHON").unwrap(), &python).unwrap();
+    let path = tmp.path().join("notes.ipynb");
+    let mut doc = Document::blank();
+    doc.cells = (1..=120)
+        .map(|i| {
+            Cell::new(
+                CellId(i),
+                format!("import os as os{i}\nx{i}: int = 'a'"),
+                Kind::Code,
+            )
+        })
+        .collect();
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(crate::root());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:notes.ipynb").unwrap();
+    app.on_open_dialog(vec![python]).unwrap();
+    app.press("id:environment").unwrap();
+    app.choose_menu_item("Choose Python executable…").unwrap();
+    app.wait_for("text:Python · research-data-scienc").unwrap();
+    app.wait_for("id:diagnostics").unwrap();
+    app.set_viewport(Size::new(px(760.0), px(420.0))).unwrap();
+    app.press_key("shift+g").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("text:Edit").unwrap();
+    let mut end = px(0.0);
+    for id in [
+        "contents",
+        "editor-mode",
+        "diagnostics",
+        "tools",
+        "environment",
+        "kernel-status",
+    ] {
+        let bounds = app
+            .screen()
+            .layout(&format!("id:{id}"))
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(
+            bounds.origin.x >= end && bounds.size.width > px(0.0),
+            "{id}: {bounds:?}"
+        );
+        end = bounds.origin.x + bounds.size.width;
+    }
+    assert!(end <= px(760.0), "{end:?}");
+    app.set_viewport(Size::new(px(980.0), px(780.0))).unwrap();
+    app.wait_for("text:Edit   ·   Ln 1, Col 1").unwrap();
+}

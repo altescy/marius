@@ -69,6 +69,7 @@ fn restart_confirms_and_uses_the_save_as_directory() {
     app.on_save_dialog(Some(dir.join("copy.ipynb"))).unwrap();
     app.press_key("mod+shift+s").unwrap();
     app.wait_for("text:copy.ipynb").unwrap();
+    app.wait_for("id:kernel-folder-changed").unwrap();
     app.answer_dialogs_myself();
     app.press("id:restart").unwrap();
     let description = app.pending_dialog().unwrap().message.as_deref().unwrap();

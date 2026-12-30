@@ -79,6 +79,10 @@ impl Server {
         self.base == other.base && self.token == other.token
     }
 
+    pub fn host(&self) -> &str {
+        self.base.host_str().expect("validated server host")
+    }
+
     pub fn address(&self) -> &str {
         self.base.as_str()
     }

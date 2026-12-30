@@ -327,6 +327,7 @@ pub(super) fn header(s: Session) -> impl IntoElement {
 }
 
 pub(super) fn status(s: Session) -> impl IntoElement {
+    let compact = signal(false);
     let position = move || format!("Cell {} of {}", s.selected.get() + 1, s.len());
     let contents_color = move || {
         if s.outline.open.get() {
@@ -347,10 +348,11 @@ pub(super) fn status(s: Session) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
+        .on_layout(move |bounds: &Bounds<Points>| compact.set(bounds.size.width < px(910.0)))
         .pl(px(9.0))
         .pr(px(16.0))
         .h(px(STATUS_HEIGHT))
-        .gap(px(12.0))
+        .gap(move || px(if compact.get() { 6.0 } else { 12.0 }))
         .border_t_1()
         .border_color(theme::BORDER)
         .child(
@@ -374,6 +376,9 @@ pub(super) fn status(s: Session) -> impl IntoElement {
         .child(
             text(move || {
                 if s.editing.get() {
+                    if compact.get() {
+                        return "Edit".to_owned();
+                    }
                     s.current().selections.with(|selections| {
                         let caret = selections.last().map(|s| s.head).unwrap_or_default();
                         format!("Edit   ·   Ln {}, Col {}", caret.line + 1, caret.column + 1)
@@ -382,7 +387,9 @@ pub(super) fn status(s: Session) -> impl IntoElement {
                     "Command".to_owned()
                 }
             })
+            .test_id("editor-mode")
             .flex_1()
+            .min_w(px(68.0))
             .truncate()
             .text_color(theme::ACCENT)
             .text_size(px(12.0)),
@@ -393,18 +400,27 @@ pub(super) fn status(s: Session) -> impl IntoElement {
                 control("diagnostics", "Show notebook diagnostics", move || {
                     s.show_diagnostics()
                 })
+                .label(move || format!("Show notebook diagnostics, {}", counts.get().label()))
+                .tooltip(hint(move || counts.get().label()))
                 .w(auto())
                 .px(px(5.0))
                 .child(
-                    text(move || counts.get().label())
-                        .text_size(px(12.0))
-                        .text_color(move || {
-                            if counts.get().errors > 0 {
-                                theme::ERROR
-                            } else {
-                                theme::TEXT_SECONDARY
-                            }
-                        }),
+                    text(move || {
+                        let c = counts.get();
+                        if compact.get() {
+                            format!("× {}  △ {}", c.errors, c.warnings)
+                        } else {
+                            c.label()
+                        }
+                    })
+                    .text_size(px(12.0))
+                    .text_color(move || {
+                        if counts.get().errors > 0 {
+                            theme::ERROR
+                        } else {
+                            theme::TEXT_SECONDARY
+                        }
+                    }),
                 )
             },
         ))
@@ -418,10 +434,23 @@ pub(super) fn status(s: Session) -> impl IntoElement {
                 s.environment_menu()
             })
             .w(auto())
-            .max_w(px(225.0))
+            .tooltip(hint(move || s.kernel_description()))
+            .flex_shrink(1.0)
+            .max_w(move || px(if compact.get() { 155.0 } else { 225.0 }))
             .gap(px(6.0))
             .px(px(6.0))
-            .child(Icon::Kernel.draw(16.0, theme::TEXT_SECONDARY))
+            .child(dynamic(move || {
+                if s.working_directory_changed() {
+                    view()
+                        .test_id("kernel-folder-changed")
+                        .child(Icon::Warning.draw(16.0, theme::WARNING))
+                        .into_element()
+                } else {
+                    Icon::Kernel
+                        .draw(16.0, theme::TEXT_SECONDARY)
+                        .into_element()
+                }
+            }))
             .child(
                 text(move || s.kernels.label())
                     .flex_shrink(1.0)
@@ -433,6 +462,7 @@ pub(super) fn status(s: Session) -> impl IntoElement {
         )
         .child(
             text(move || s.runtime.status())
+                .test_id("kernel-status")
                 .text_color(move || {
                     if s.runtime.connected() {
                         theme::ACCENT

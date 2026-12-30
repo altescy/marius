@@ -98,6 +98,7 @@ fn cancelling_window_close_keeps_edits_and_allows_saving() {
 fn blank_notebook_offers_open_until_editing_or_loading_a_file() {
     let mut app = launch(Root::of::<crate::ui::App>());
     app.wait_for("id:open-notebook").unwrap();
+    app.wait_for("id:start-hints").unwrap();
     app.press("id:source-1").unwrap();
     app.wait_for("id:editor").unwrap();
     assert_eq!(app.screen().count("id:open-notebook").unwrap(), 0);
