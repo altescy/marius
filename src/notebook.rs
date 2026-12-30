@@ -34,6 +34,8 @@ pub struct Cell {
     pub fields: Arc<Map<String, Value>>,
     pub outputs: Vec<Output>,
     pub count: Option<usize>,
+    /// Session-only source associated with the outputs or execution number.
+    pub output_source: Option<Arc<String>>,
     source: Arc<String>,
     pub(crate) source_form: SourceForm,
     history: History,
@@ -68,6 +70,7 @@ impl Cell {
             source_form,
             outputs: vec![],
             count: None,
+            output_source: None,
             history: History::default(),
         }
     }
@@ -81,6 +84,7 @@ impl Cell {
             fields: self.fields.clone(),
             outputs: self.outputs.clone(),
             count: self.count,
+            output_source: self.output_source.clone(),
             source_form: self.source_form,
             history: History::default(),
         }
@@ -118,6 +122,14 @@ impl Cell {
 
     pub fn shared_source(&self) -> Arc<String> {
         self.source.clone()
+    }
+
+    pub fn output_is_stale(&self) -> bool {
+        (self.count.is_some() || !self.outputs.is_empty())
+            && self
+                .output_source
+                .as_ref()
+                .is_some_and(|s| s != &self.source)
     }
 
     pub fn append_output(&mut self, output: Output) {

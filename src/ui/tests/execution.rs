@@ -304,8 +304,10 @@ fn execution_feedback_follows_the_cell_and_hides_on_edit_or_clear() {
     app.press_key("mod+a").unwrap();
     app.type_text("id:editor", "1 / 0").unwrap();
     assert_eq!(app.screen().count("id:completed-1").unwrap(), 0);
+    app.wait_for("id:stale-1").unwrap();
     app.press("id:run").unwrap();
     app.wait_for("id:error-1").unwrap();
+    assert_eq!(app.screen().count("id:stale-1").unwrap(), 0);
     assert_eq!(label_x(&app), before);
     app.press_key("mod+a").unwrap();
     app.type_text(
@@ -472,4 +474,33 @@ fn active_cell_type_is_locked_even_for_history_replay() {
     assert_eq!(doc.cells[0].outputs[0].0["text"], "first\nsecond\n");
     app.press_key("z").unwrap();
     assert!(app.shows("MD"));
+}
+
+#[test]
+fn saved_results_mark_edits_and_follow_clear_and_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("results.ipynb");
+    let mut doc = Document::blank();
+    doc.cells[0].edit("1");
+    doc.cells[0].count = Some(1);
+    doc.cells[0].append_output(Output::new(
+        json!({"output_type":"stream","name":"stdout","text":"one"}),
+    ));
+    doc.save(path.clone()).unwrap();
+    let mut app = launch(crate::root());
+    app.on_open_dialog(vec![path]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:results.ipynb").unwrap();
+    assert_eq!(app.screen().count("id:stale-1").unwrap(), 0);
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "2").unwrap();
+    app.wait_for("id:stale-1").unwrap();
+    app.press_key("escape").unwrap();
+    app.press_key("mod+backspace").unwrap();
+    assert_eq!(app.screen().count("id:stale-1").unwrap(), 0);
+    app.press_key("z").unwrap();
+    app.wait_for("id:stale-1").unwrap();
+    app.press_key("mod+z").unwrap();
+    assert_eq!(app.screen().count("id:stale-1").unwrap(), 0);
+    assert!(app.shows("results.ipynb"));
 }

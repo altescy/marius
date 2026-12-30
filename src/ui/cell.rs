@@ -235,6 +235,7 @@ fn open_notebook(session: Session) -> impl IntoElement {
 enum Activity {
     Queued,
     Running,
+    Stale,
     Finished(Outcome),
 }
 
@@ -246,10 +247,10 @@ fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement 
         if session.runtime.queued(row.id) {
             return Some(Activity::Queued);
         }
-        let (revision, outcome) = row.last_run.get()?;
-        row.cell.with(|cell| {
-            (cell.source_revision() == revision).then_some(Activity::Finished(outcome))
-        })
+        if row.cell.with(marius::notebook::Cell::output_is_stale) {
+            return Some(Activity::Stale);
+        }
+        row.last_run.get().map(Activity::Finished)
     });
     view()
         .flex_row()
@@ -291,6 +292,7 @@ fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement 
 
 fn indicator(id: CellId, state: Activity) -> impl IntoElement {
     let (name, icon, color) = match state {
+        Activity::Stale => ("Stale", Icon::Edited, theme::WARNING),
         Activity::Queued => ("Queued", Icon::Waiting, theme::TEXT_SECONDARY),
         Activity::Running => ("Running", Icon::Running, theme::ACCENT),
         Activity::Finished(Outcome::Completed) => ("Completed", Icon::Complete, theme::ACCENT),
@@ -299,10 +301,15 @@ fn indicator(id: CellId, state: Activity) -> impl IntoElement {
             ("Interrupted", Icon::Interrupted, theme::TEXT_SECONDARY)
         }
     };
+    let label = if state == Activity::Stale {
+        "Code changed since this result. Run again to update it."
+    } else {
+        name
+    };
     view()
         .test_id(&format!("{}-{}", name.to_lowercase(), id.0))
-        .label(name)
-        .tooltip(toolbar::hint(name))
+        .label(label)
+        .tooltip(toolbar::hint(label))
         .size(px(15.0))
         .when(
             state == Activity::Running && !nsh_core::element::reduce_motion(),

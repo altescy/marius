@@ -61,7 +61,6 @@ impl Session {
 struct Submission {
     cell: CellId,
     code: Arc<String>,
-    revision: u64,
     progress: Option<(usize, usize)>,
 }
 
@@ -75,7 +74,6 @@ impl Submission {
             executable(cell).then(|| Self {
                 cell: row.id,
                 code: cell.shared_source(),
-                revision: cell.source_revision(),
                 progress: None,
             })
         })
@@ -532,7 +530,7 @@ impl Session {
                 rt.submitted.update(|queue| {
                     if let Some(entry) = queue.pop_front() {
                         debug_assert_eq!(entry.cell, id);
-                        completed = Some((entry.revision, outcome));
+                        completed = Some(outcome);
                         if entry.progress.is_some() && outcome != Outcome::Completed {
                             // Keep any individual runs queued after the batch.
                             queue.retain(|next| next.progress.is_none());
@@ -568,6 +566,9 @@ impl Session {
         }
         row.cell.update(|cell| match event {
             Event::Started(_) => {
+                cell.output_source = rt
+                    .submitted
+                    .with_untracked(|q| q.front().map(|s| s.code.clone()));
                 cell.outputs.clear();
                 cell.count = None;
             }

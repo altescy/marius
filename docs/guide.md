@@ -103,6 +103,12 @@ edit its source but must wait for execution to finish before changing its
 type, including through cell undo or redo. An error stops the rest of
 the batch.
 
+A pencil beside an execution number or result means the code has changed.
+Run the cell again to update the result or undo the source edits to return
+to the earlier code. This comparison uses the code submitted in this
+session or, for saved results, the code present when the file was opened.
+The indicator is not stored in the notebook.
+
 During execution, **▶▶** changes to **■**. Click it to interrupt the
 running cell and cancel pending runs in this window. You can still use
 **▶** on a cell to queue an individual run while other code is running.

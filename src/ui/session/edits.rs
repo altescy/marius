@@ -18,6 +18,7 @@ pub(super) enum Edit {
         kind: Option<Kind>,
         outputs: Vec<Output>,
         count: Option<usize>,
+        output_source: Option<std::sync::Arc<String>>,
     },
 }
 
@@ -50,11 +51,13 @@ impl Session {
                     kind,
                     outputs,
                     count,
+                    output_source,
                 } = edit
                     && *cell == row.cell
                 {
                     outputs.clear();
                     *count = None;
+                    *output_source = None;
                     return kind.is_some();
                 }
                 true
@@ -118,6 +121,7 @@ impl Session {
                 mut kind,
                 mut outputs,
                 mut count,
+                mut output_source,
             } => {
                 let id = cell.with_untracked(|c| c.id);
                 let row = self.rows.with_untracked(|rows| rows[&id]);
@@ -130,6 +134,11 @@ impl Session {
                     }
                     std::mem::swap(&mut outputs, &mut cell.outputs);
                     std::mem::swap(&mut count, &mut cell.count);
+                    // A clear during a run can still be followed by more
+                    // output from the same submission.
+                    if self.runtime.running() != Some(id) {
+                        std::mem::swap(&mut output_source, &mut cell.output_source);
+                    }
                 });
                 if kind.is_some() {
                     self.invalidate_diagnostics(row);
@@ -139,6 +148,7 @@ impl Session {
                     kind,
                     outputs,
                     count,
+                    output_source,
                 }
             }
         }
@@ -309,6 +319,7 @@ impl Session {
                 kind,
                 outputs: vec![],
                 count: None,
+                output_source: None,
             });
             self.record(inverse, index);
         });

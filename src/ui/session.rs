@@ -19,7 +19,7 @@ pub(super) struct Row {
     pub cell: Signal<Cell>,
     pub collapsed: Signal<bool>,
     pub table_rows: Signal<std::collections::HashMap<usize, usize>>,
-    pub last_run: Signal<Option<(u64, marius::kernel::Outcome)>>,
+    pub last_run: Signal<Option<marius::kernel::Outcome>>,
     pub selections: Signal<Vec<EditorSelection>>,
     pub diagnostics: Signal<Vec<EditorDiagnostic>>,
 }

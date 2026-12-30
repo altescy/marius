@@ -279,6 +279,9 @@ fn parse_cell(value: Value, id: CellId) -> Result<Cell> {
             };
             cell.outputs = outputs.into_iter().map(Output::new).collect();
         }
+        if !cell.outputs.is_empty() || cell.count.is_some() {
+            cell.output_source = Some(cell.shared_source());
+        }
     }
     Ok(cell)
 }

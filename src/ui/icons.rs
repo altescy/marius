@@ -13,6 +13,7 @@ pub(super) enum Icon {
     Waiting,
     Running,
     Complete,
+    Edited,
     Error,
     Warning,
     Interrupted,
@@ -43,6 +44,7 @@ impl Icon {
             Self::Folder => "M3 8v-2q0-2 2-2h4l3 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V8ZM3 10h18",
             Self::Waiting => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
             Self::Running => "M12 3a9 9 0 1 1-8 5",
+            Self::Edited => "M15 5l4 4M4 20l4-1 13-13-4-4L4 15ZM13 20h8",
             Self::Complete => "M4.5 12.5 10 18 20 6",
             Self::Error => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7.5v5M12 16v.3",
             Self::Warning => {
