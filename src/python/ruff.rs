@@ -1,6 +1,7 @@
 use super::{Diagnostic, Source, Tools};
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use std::process::Stdio;
 
 async fn invoke(tools: &Tools, source: &str, lint: bool) -> Result<String> {
@@ -27,23 +28,51 @@ async fn invoke(tools: &Tools, source: &str, lint: bool) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?)
 }
 
-fn notebook(cells: impl Iterator<Item = (u64, impl AsRef<str>)>) -> String {
+// Serialize borrowed source directly. A JSON tree duplicates every cell's
+// text and builds a separate object map per cell on each lint pass.
+fn notebook<'a>(cells: impl Iterator<Item = (u64, &'a str)>) -> Result<String> {
+    #[derive(Serialize)]
+    struct Metadata {}
+
+    #[derive(Serialize)]
+    struct Cell<'a> {
+        cell_type: &'static str,
+        id: String,
+        metadata: Metadata,
+        execution_count: Option<u32>,
+        outputs: [Value; 0],
+        source: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct Notebook<'a> {
+        nbformat: u8,
+        nbformat_minor: u8,
+        metadata: Metadata,
+        cells: Vec<Cell<'a>>,
+    }
+
     let cells = cells
-        .map(|(id, text)| {
-            json!({
-                "cell_type":"code", "id":id.to_string(), "metadata":{},
-                "execution_count":null, "outputs":[], "source":text.as_ref()
-            })
+        .map(|(id, source)| Cell {
+            cell_type: "code",
+            id: id.to_string(),
+            metadata: Metadata {},
+            execution_count: None,
+            outputs: [],
+            source,
         })
-        .collect::<Vec<_>>();
-    let mut notebook = json!({"nbformat":4,"nbformat_minor":5,"metadata":{}});
-    notebook["cells"] = Value::Array(cells);
-    notebook.to_string()
+        .collect();
+    Ok(serde_json::to_string(&Notebook {
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: Metadata {},
+        cells,
+    })?)
 }
 
 pub async fn format(tools: &Tools, source: &str) -> Result<String> {
     // Notebook mode preserves IPython syntax and output-suppressing semicolons.
-    let input = notebook(std::iter::once((1, source)));
+    let input = notebook(std::iter::once((1, source)))?;
     let result: Value = serde_json::from_str(&invoke(tools, &input, false).await?)?;
     let mut formatted = crate::notebook::multiline(&result["cells"][0]["source"])
         .ok_or_else(|| anyhow::anyhow!("Ruff returned no formatted cell"))?;
@@ -58,7 +87,7 @@ pub async fn format(tools: &Tools, source: &str) -> Result<String> {
 }
 
 pub async fn check(tools: &Tools, source: &Source) -> Result<Vec<Diagnostic>> {
-    let input = notebook(source.0.iter().map(|(id, text)| (id.0, text.as_str())));
+    let input = notebook(source.0.iter().map(|(id, text)| (id.0, text.as_str())))?;
     let output = invoke(tools, &input, true).await?;
     let items: Vec<Value> = serde_json::from_str(&output)?;
     let mut lines = std::collections::HashMap::new();
@@ -96,4 +125,44 @@ pub async fn check(tools: &Tools, source: &Source) -> Result<Vec<Diagnostic>> {
             })
         })
         .collect())
+}
+
+#[test]
+fn ruff_notebook_preserves_cell_ids_and_source() {
+    use serde_json::json;
+    let text = "%time print(\"🪐\")\r\n";
+    let input = notebook([(42, text), (7, "")].into_iter()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&input).unwrap(),
+        json!({
+            "nbformat":4, "nbformat_minor":5, "metadata":{},
+            "cells":[
+                {"cell_type":"code","id":"42","metadata":{},"execution_count":null,"outputs":[],"source":text},
+                {"cell_type":"code","id":"7","metadata":{},"execution_count":null,"outputs":[],"source":""}
+            ]
+        })
+    );
+}
+
+#[test]
+#[ignore = "measures Ruff input serialization"]
+fn ruff_input_analysis_timings() {
+    let cells: Vec<_> = (1..=5000)
+        .map(|id| {
+            (
+                id,
+                format!("total{id} = df.groupby('region')['sales'].sum()\nprint(total{id})"),
+            )
+        })
+        .collect();
+    let mut samples = Vec::new();
+    for _ in 0..31 {
+        let t = std::time::Instant::now();
+        std::hint::black_box(
+            notebook(cells.iter().map(|(id, text)| (*id, text.as_str()))).unwrap(),
+        );
+        samples.push(t.elapsed());
+    }
+    samples.sort_unstable();
+    eprintln!("5000 cells Ruff input: median {:?}", samples[15]);
 }

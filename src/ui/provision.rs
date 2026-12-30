@@ -54,9 +54,9 @@ impl Session {
             Ok(Ok(path))
                 if rt.pending.get_untracked() == 0
                     && generation == rt.generation()
-                    && !rt.choosing() =>
+                    && !rt.changing_connection() =>
             {
-                self.choose_kernel(Choice::Python(path));
+                self.apply_kernel(Choice::Python(path));
             }
             Ok(Ok(path)) => {
                 self.kernels.remember(path);

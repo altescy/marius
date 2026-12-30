@@ -19,6 +19,26 @@ pub(super) enum Choice {
 }
 
 impl Choice {
+    fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            // Keep distinct virtual environments even when python is a symlink.
+            (Self::Python(a), Self::Python(b)) => a == b,
+            (Self::Local(a), Self::Local(b)) => a == b,
+            (Self::Remote(a), Self::Remote(b)) => {
+                a.name == b.name && a.server.same_connection(&b.server)
+            }
+            _ => false,
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Python(path) => path.display().to_string(),
+            Self::Local(spec) => spec.file.display().to_string(),
+            Self::Remote(k) => format!("{} · {}", k.server.address(), k.name),
+        }
+    }
+
     fn details(&self) -> (&str, &str) {
         match self {
             Self::Python(_) => ("python3", "python"),
@@ -38,7 +58,9 @@ impl Choice {
                     .unwrap_or("Python"),
             ),
             Self::Local(spec) => ("", spec.name.as_str()),
-            Self::Remote(kernel) => ("Remote · ", kernel.name.as_str()),
+            Self::Remote(kernel) => {
+                return format!("Remote · {} · {}", kernel.server.host(), kernel.name);
+            }
         };
         format!("{prefix}{}", name.chars().take(20).collect::<String>())
     }
@@ -50,6 +72,7 @@ pub(super) struct Kernels {
     catalog: Stored<Catalog>,
     explicit: Stored<bool>,
     label: Signal<String>,
+    description: Signal<String>,
     pub language: Signal<String>,
     pub creating: Signal<bool>,
 }
@@ -61,6 +84,7 @@ impl Kernels {
             catalog: stored(Catalog::default()),
             explicit: stored(false),
             label: signal("Choose kernel".into()),
+            description: signal("Choose kernel or interpreter".into()),
             language: signal("python".into()),
             creating: signal(false),
         }
@@ -87,6 +111,10 @@ impl Kernels {
                 .as_ref()
                 .map_or_else(|| "Choose kernel".into(), Choice::label),
         );
+        self.description.set(choice.as_ref().map_or_else(
+            || "Choose kernel or interpreter".into(),
+            Choice::description,
+        ));
         self.language.set(
             choice
                 .as_ref()
@@ -106,6 +134,23 @@ impl Kernels {
 }
 
 impl Session {
+    pub fn working_directory_changed(self) -> bool {
+        self.runtime
+            .directory
+            .with(|d| d.as_ref().is_some_and(|dir| *dir != self.file.directory()))
+    }
+
+    pub fn kernel_description(self) -> String {
+        let mut label = self.kernels.description.get();
+        if let Some(dir) = self.runtime.directory.get() {
+            label.push_str(&format!("\nWorking folder: {}", dir.display()));
+            if self.working_directory_changed() {
+                label.push_str("\nRestart to use the new notebook folder.");
+            }
+        }
+        label
+    }
+
     pub fn discover(self) {
         let origin = self.file.directory();
         let directory = origin.clone();
@@ -118,7 +163,9 @@ impl Session {
                 if origin != self.file.directory() {
                     return;
                 }
-                if !self.runtime.connected() && !self.runtime.choosing() && !kernels.explicit.get()
+                if !self.runtime.connected()
+                    && !self.runtime.changing_connection()
+                    && !kernels.explicit.get()
                 {
                     if let Some((name, language)) = self
                         .file
@@ -226,15 +273,39 @@ impl Session {
     }
 
     pub fn choose_kernel(self, choice: Choice) {
-        if self.runtime.pending.get_untracked() > 0 || self.runtime.choosing() {
+        if self
+            .kernels
+            .choice
+            .with(|current| current.as_ref().is_some_and(|c| c.same_target(&choice)))
+        {
+            self.kernels.explicit.replace(true);
+            return;
+        }
+        if self.runtime.pending.get_untracked() > 0 || self.runtime.changing_connection() {
             return message("Finish running cells before changing kernels.");
         }
+        if self.runtime.connected() {
+            let description = format!(
+                "Switch to {}?\n\nThe current kernel will stop and its variables will be lost. Notebook outputs stay visible.",
+                choice.description()
+            );
+            self.confirm_reset("Switch kernel?", "Switch", description, move || {
+                if self.runtime.pending.get_untracked() == 0 {
+                    self.apply_kernel(choice);
+                }
+            });
+        } else {
+            self.apply_kernel(choice);
+        }
+    }
+
+    pub(super) fn apply_kernel(self, choice: Choice) {
         self.reset_kernel();
         if let Choice::Python(path) = &choice {
             self.kernels.remember(path.clone());
         }
         let (name, language) = choice.details();
-        self.file.set_kernel(name, language);
+        self.set_kernel_metadata(name, language);
         self.kernels.select(Some(choice), true);
         self.refresh_tools();
     }

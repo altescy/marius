@@ -205,99 +205,86 @@ const ROW_HEIGHT: f32 = 27.0;
 const INDEX_WIDTH: f32 = 68.0;
 const COLUMN_WIDTH: f32 = 148.0;
 
-pub(super) fn inline(row: Row, index: usize, output: Output) -> impl IntoElement {
-    let source = output.clone();
-    let ready = signal(false);
-    let preview = stored(None);
-    spawn(async move {
-        let table = blocking(move || source.table_preview())
-            .await
-            .ok()
-            .flatten();
-        preview.replace(table);
-        ready.set(true);
+pub(super) fn explore(output: Output) -> impl IntoElement {
+    button("view-table", "Explore DataFrame ↗", move || {
+        open(output.clone())
+    })
+}
+
+pub(super) fn inline(
+    row: Row,
+    index: usize,
+    output: Output,
+    data: TablePreview,
+) -> impl IntoElement {
+    let explore = explore(output);
+    let (rows, columns) = data.dimensions();
+    let table = stored(Arc::new(data));
+    let initial = rows.min(PREVIEW_ROWS);
+    let shown = computed(move || {
+        row.output_view
+            .with(|view| view.table_rows.get(&index).copied())
+            .unwrap_or(initial)
+            .min(rows)
     });
-    when(
-        move || ready.get(),
-        move || {
-            let inspect = output.clone();
-            let explore = button("view-table", "Explore DataFrame ↗", move || {
-                open(inspect.clone())
-            });
-            let Some(data) = preview.replace(None) else {
-                return view()
-                    .child(view().flex_row().child(explore))
-                    .child(super::output::fallback(&output));
-            };
-            let (rows, columns) = data.dimensions();
-            let table = stored(Arc::new(data));
-            let initial = rows.min(PREVIEW_ROWS);
-            let shown = computed(move || {
-                row.table_rows
-                    .with(|tables| tables.get(&index).copied())
-                    .unwrap_or(initial)
-                    .min(rows)
-            });
-            let resize = move |count: usize| {
-                row.table_rows.update(|tables| {
-                    if count == initial {
-                        tables.remove(&index);
-                    } else {
-                        tables.insert(index, count);
-                    }
-                });
-            };
-            let (table_view, arrows) = grid(table, shown);
+    let resize = move |count: usize| {
+        row.output_view.update(|view| {
+            let tables = &mut view.table_rows;
+            if count == initial {
+                tables.remove(&index);
+            } else {
+                tables.insert(index, count);
+            }
+        });
+    };
+    let (table_view, arrows) = grid(table, shown);
+    view()
+        .gap(px(3.0))
+        .child(truncation_notice(table.with(|t| t.original_shape())))
+        .child(super::output::with_copy(
+            table_view,
+            "Copy table",
+            move || {
+                let data = table.get();
+                super::output::copy_text(move || tab_separated(&data));
+            },
+        ))
+        .child(
             view()
-                .gap(px(3.0))
-                .child(truncation_notice(table.with(|t| t.original_shape())))
-                .child(super::output::with_copy(
-                    table_view,
-                    "Copy table",
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.0))
+                .child(arrows)
+                .child(
+                    text(move || {
+                        let n = shown.get();
+                        let prefix = if n < rows {
+                            format!("{n} of ")
+                        } else {
+                            String::new()
+                        };
+                        let r = if rows == 1 { "row" } else { "rows" };
+                        let c = if columns == 1 { "column" } else { "columns" };
+                        format!("{prefix}{rows} {r}  ×  {columns} {c}")
+                    })
+                    .text_size(px(12.0))
+                    .text_color(theme::TEXT_SECONDARY),
+                )
+                .child(when(
+                    move || shown.get() < rows,
                     move || {
-                        let data = table.get();
-                        super::output::copy_text(move || tab_separated(&data));
+                        button("table-more", "Show more", move || {
+                            resize((shown.get_untracked() + MORE_ROWS).min(rows))
+                        })
                     },
                 ))
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(arrows)
-                        .child(
-                            text(move || {
-                                let n = shown.get();
-                                let prefix = if n < rows {
-                                    format!("{n} of ")
-                                } else {
-                                    String::new()
-                                };
-                                let r = if rows == 1 { "row" } else { "rows" };
-                                let c = if columns == 1 { "column" } else { "columns" };
-                                format!("{prefix}{rows} {r}  ×  {columns} {c}")
-                            })
-                            .text_size(px(12.0))
-                            .text_color(theme::TEXT_SECONDARY),
-                        )
-                        .child(when(
-                            move || shown.get() < rows,
-                            move || {
-                                button("table-more", "Show more", move || {
-                                    resize((shown.get_untracked() + MORE_ROWS).min(rows))
-                                })
-                            },
-                        ))
-                        .child(when(
-                            move || shown.get() > initial,
-                            move || button("table-less", "Show less", move || resize(initial)),
-                        ))
-                        .child(explore),
-                )
-        },
-    )
-    .otherwise(|| view().h(px(32.0)))
+                .child(when(
+                    move || shown.get() > initial,
+                    move || button("table-less", "Show less", move || resize(initial)),
+                ))
+                .child(explore),
+        )
 }
 
 fn tab_separated(table: &TablePreview) -> String {

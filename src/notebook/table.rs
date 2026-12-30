@@ -82,13 +82,13 @@ pub struct Table {
 
 impl Output {
     pub fn has_table(&self) -> bool {
+        self.table_display().is_some()
+    }
+
+    /// A cheap scheduling hint. Inspect actual HTML only on a worker.
+    pub fn needs_table_check(&self) -> bool {
         let data = &self.0["data"];
-        let table = |v: &Value| v.as_str().is_some_and(|s| s.contains("dataframe"));
-        data[RESOURCE]["data"].is_array()
-            || table(&data["text/html"])
-            || data["text/html"]
-                .as_array()
-                .is_some_and(|lines| lines.iter().any(table))
+        data[RESOURCE]["data"].is_array() || !data["text/html"].is_null()
     }
 
     pub fn table(&self) -> Option<Table> {
@@ -99,6 +99,13 @@ impl Output {
     }
 
     pub fn table_preview(&self) -> Option<TablePreview> {
+        match self.table_display()? {
+            TableDisplay::Inline(preview) => Some(preview),
+            TableDisplay::Viewer => None,
+        }
+    }
+
+    pub(super) fn table_display(&self) -> Option<TableDisplay> {
         let data = &self.0["data"];
         let resource = &data[RESOURCE];
         if resource["data"]
@@ -110,22 +117,49 @@ impl Output {
                     !fields.is_empty() && fields.iter().all(|field| field["name"].is_string())
                 })
         {
-            return Some(TablePreview(PreviewSource::Resource(self.clone())));
+            return Some(TableDisplay::Inline(TablePreview(PreviewSource::Resource(
+                self.clone(),
+            ))));
         }
-        // Parsing HTML builds a DOM even when only a few rows will be visible.
+        // A full DOM for a large result is built only at the user's request.
         const LIMIT: usize = 1024 * 1024;
         let html = &data["text/html"];
-        match html {
-            Value::String(text) if text.len() <= LIMIT => (),
-            Value::Array(parts) => {
-                parts
-                    .iter()
-                    .try_fold(LIMIT, |left, part| left.checked_sub(part.as_str()?.len()))?;
+        let mut markup = String::new();
+        let parts = html
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(html));
+        for part in parts {
+            let text = part.as_str()?;
+            if text.len() > LIMIT - markup.len() {
+                const PREFIX: usize = 64 * 1024;
+                markup.truncate(markup.floor_char_boundary(PREFIX.min(markup.len())));
+                let remaining = (PREFIX - markup.len()).min(text.len());
+                markup.push_str(&text[..text.floor_char_boundary(remaining)]);
+                if !markup.contains("dataframe") {
+                    return None;
+                }
+                let fragment = Html::parse_fragment(&markup);
+                return fragment
+                    .select(&Selector::parse("table.dataframe").unwrap())
+                    .next()
+                    .map(|_| TableDisplay::Viewer);
             }
-            _ => return None,
+            markup.push_str(text);
         }
-        HtmlTable::parse(&multiline(html)?).map(|parsed| TablePreview(PreviewSource::Html(parsed)))
+        if !markup.contains("dataframe") {
+            return None;
+        }
+        let parsed = HtmlTable::parse(&markup)?;
+        Some(TableDisplay::Inline(TablePreview(PreviewSource::Html(
+            parsed,
+        ))))
     }
+}
+
+pub(super) enum TableDisplay {
+    Inline(TablePreview),
+    Viewer,
 }
 
 impl Table {
@@ -490,9 +524,21 @@ mod tests {
         <tbody><tr><td>42</td></tr></tbody></table>"#;
         let large = Output::new(json!({"data":{"text/html":[markup, " ".repeat(1024 * 1024)]}}));
         assert!(large.table_preview().is_none());
+        assert!(matches!(
+            large.presentation(),
+            super::super::Presentation::TableViewer(_)
+        ));
+        let split = Output::new(
+            json!({"data":{"text/html":markup.split_inclusive("data").collect::<Vec<_>>()}}),
+        );
+        assert!(split.has_table());
+        let prose = Output::new(
+            json!({"data":{"text/html":["<p>dataframe</p>", " ".repeat(1024 * 1024)]}}),
+        );
+        assert!(!prose.has_table());
         let merged = markup.replace("<th>", r#"<th colspan="2">"#);
         let ambiguous = Output::new(json!({"data":{"text/html":merged}}));
-        assert!(ambiguous.table_preview().is_none());
+        assert!(!ambiguous.has_table());
     }
 
     #[test]

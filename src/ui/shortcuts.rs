@@ -189,17 +189,20 @@ const ACTIONS: &[Action] = &[
     ),
     (
         Command(&["y"]),
-        |_| cell("as-code", "Change cell to code"),
+        |s| cell("as-code", "Change cell to code").disabled(s.runtime.dispatched(s.current().id)),
         |s| s.change_kind(Kind::Code),
     ),
     (
         Command(&["m"]),
-        |_| cell("as-markdown", "Change cell to Markdown"),
+        |s| {
+            cell("as-markdown", "Change cell to Markdown")
+                .disabled(s.runtime.dispatched(s.current().id))
+        },
         |s| s.change_kind(Kind::Markdown),
     ),
     (
         Command(&["r"]),
-        |_| cell("as-raw", "Change cell to raw"),
+        |s| cell("as-raw", "Change cell to raw").disabled(s.runtime.dispatched(s.current().id)),
         |s| s.change_kind(Kind::Raw),
     ),
     (

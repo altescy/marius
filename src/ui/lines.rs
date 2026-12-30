@@ -9,12 +9,13 @@ use nsh_base::{
 };
 use nsh_core::element::{Style, StyleRefinement};
 use nsh_core::{ListViewport, element::IntoReactive, prelude::*};
-use std::{rc::Rc, sync::Arc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 
 const BLOCK_LINES: usize = 48;
 const INLINE_LINES: usize = 96;
 
-fn blocks(value: &str) -> Vec<SharedString> {
+// Index the shared source instead of copying offscreen text on every mount.
+fn blocks(value: &str) -> Vec<Range<usize>> {
     let mut result = Vec::new();
     let mut start = 0;
     for (end, _) in value
@@ -22,11 +23,11 @@ fn blocks(value: &str) -> Vec<SharedString> {
         .skip(BLOCK_LINES - 1)
         .step_by(BLOCK_LINES)
     {
-        let block = &value[start..end];
-        result.push(Arc::<str>::from(block.strip_suffix('\r').unwrap_or(block)).into());
+        let cr = value[start..end].ends_with('\r');
+        result.push(start..end - usize::from(cr));
         start = end + 1;
     }
-    result.push(Arc::<str>::from(&value[start..]).into());
+    result.push(start..value.len());
     result
 }
 
@@ -34,7 +35,7 @@ fn inline(value: &str) -> bool {
     value.match_indices('\n').nth(INLINE_LINES - 1).is_none()
 }
 
-pub(super) fn code(value: &str, language: String) -> AnyElement {
+pub(super) fn code(value: Arc<String>, language: String) -> AnyElement {
     // A typed block shares the editor's token colors without interpreting
     // notebook source as Markdown or mounting another editor.
     let frame = StyleRefinement::default()
@@ -60,15 +61,16 @@ pub(super) fn code(value: &str, language: String) -> AnyElement {
             .w_full()
             .into_element()
     };
-    if inline(value) {
-        return block(value);
+    if inline(&value) {
+        return block(&value);
     }
-    let parts = Rc::new(blocks(value));
+    let parts = Rc::new(blocks(&value));
     let block = Rc::new(block);
     list(parts.len(), move |at| {
         let parts = parts.clone();
         let block = block.clone();
-        dynamic(move || block(&parts[at.index()]))
+        let value = value.clone();
+        dynamic(move || block(&value[parts[at.index()].clone()]))
     })
     .estimated_item_size(px(BLOCK_LINES as f32 * SOURCE_HEIGHT))
     .viewport(ListViewport::Parent)
@@ -105,7 +107,13 @@ pub(super) fn render(
     let parts = Rc::new(blocks(&value));
     list(parts.len(), move |at| {
         let parts = parts.clone();
-        styled(move || parts[at.index()].clone(), color, size, height)
+        let value = value.clone();
+        styled(
+            move || SharedString::from(Arc::<str>::from(&value[parts[at.index()].clone()])),
+            color,
+            size,
+            height,
+        )
     })
     .estimated_item_size(px(BLOCK_LINES as f32 * height))
     .viewport(ListViewport::Parent)
@@ -128,8 +136,8 @@ mod tests {
             let original = "🪐\n\n".repeat(count);
             let parts = blocks(&original);
             let combined = parts
-                .iter()
-                .map(SharedString::as_str)
+                .into_iter()
+                .map(|range| &original[range])
                 .collect::<Vec<_>>()
                 .join("\n");
             assert_eq!(combined, original);
@@ -142,7 +150,7 @@ mod tests {
         text.push_str("final");
         let parts = blocks(&text);
         assert_eq!(parts.len(), 2);
-        assert!(parts[0].ends_with("hello"));
-        assert_eq!(parts[1].as_str(), "final");
+        assert!(text[parts[0].clone()].ends_with("hello"));
+        assert_eq!(&text[parts[1].clone()], "final");
     }
 }

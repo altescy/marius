@@ -147,6 +147,15 @@ impl<T> Default for CellHistory<T> {
 }
 
 impl<T> CellHistory<T> {
+    pub fn next_operation(&self, redo: bool) -> Option<&T> {
+        if redo {
+            self.redo.last()
+        } else {
+            self.undo.back()
+        }
+        .map(|step| &step.inverse)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

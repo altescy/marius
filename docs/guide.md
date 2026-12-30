@@ -16,13 +16,23 @@ open brings its window forward and preserves your edits.
 Each notebook has its own kernel and editing history. **Save** applies to
 the active notebook. Close a window to end just that notebook's session.
 When you quit Marius, you can cancel at any unsaved or running notebook
-and keep all the windows and kernels open.
+and keep all the windows and kernels open. Choose **Save** to write your
+changes before closing. Canceling the file picker or encountering a save
+error leaves the notebook open. If you cancel a later prompt, earlier
+saves remain on disk.
+
+The dot before the filename means the notebook has unsaved changes.
+Undoing edits back to the saved contents removes the dot. Changes to
+outputs, execution counts and notebook metadata also count as edits.
 
 ## Choose a kernel
 
 A kernel runs the code in your notebook and keeps variables available
 between cells. Open the kernel menu at the bottom right to choose where
-your code runs.
+your code runs. Selecting the current kernel again keeps your variables.
+Switching away from a connected kernel asks for confirmation. Hover over
+the kernel name to see the full interpreter path, kernelspec path or
+remote destination.
 
 ### Local Python
 
@@ -41,7 +51,9 @@ Marius looks for `.venv` in the notebook folder and then its parents,
 followed by the active virtual environment, Python interpreters from
 installed kernelspecs and Python on PATH. Check the suggested interpreter
 before you run code. **Save As…** keeps a running local kernel in its
-original working directory. Restart it to use the new notebook folder.
+original working directory. A warning icon beside the kernel name
+indicates that the folders differ. Hover to check the launch folder.
+Restart the kernel to use the new notebook folder.
 
 Try entering `x = 21` in a code cell and pressing **Shift+Enter**. Check
 the interpreter and working directory before confirming the first run.
@@ -61,7 +73,8 @@ program. Review the command and working directory before running it.
    unless the server runs on the loopback interface, such as
    `http://127.0.0.1:8888/`. Enter any token in the separate token field.
 3. Choose **List kernels**, select a kernel and confirm the destination
-   when you first run a cell.
+   when you first run a cell. If you edit either field, choose **List
+   kernels** again to refresh the results.
 
 Marius sends the code you run and live widget changes to the server.
 The notebook file stays local. Relative paths in your code refer to files
@@ -89,7 +102,16 @@ cell and run from top to bottom.
 The counter shows the current code cell and the total for the chosen
 range. Marius uses the code as it was
 when you started the run. It skips cells you delete or convert to another
-type before their turn. An error stops the rest of the batch.
+type before their turn. Once Marius sends a cell to the kernel, you can
+edit its source but must wait for execution to finish before changing its
+type, including through cell undo or redo. An error stops the rest of
+the batch.
+
+A pencil beside an execution number or result means the code has changed.
+Run the cell again to update the result or undo the source edits to return
+to the earlier code. This comparison uses the code submitted in this
+session or, for saved results, the code present when the file was opened.
+The indicator is not stored in the notebook.
 
 During execution, **▶▶** changes to **■**. Click it to interrupt the
 running cell and cancel pending runs in this window. You can still use

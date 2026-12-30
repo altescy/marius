@@ -12,7 +12,7 @@
 - Stage the pinned editor helpers once with `uv pip install --no-config --only-binary :all: --no-deps --target target/editor-tools -r packaging/editor-tools.txt` before running from source or testing Python integration. Repeat when the pins change. The macOS packaging script stages them automatically.
 - Run the desktop app with `cargo run --locked`. Use `cargo run --locked --release` for interactive performance checks.
 - Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` before handing off code changes.
-- Add model tests beside the behavior they cover. Use the NSH headless harness in `src/ui/tests.rs` for cell recycling and layout regressions. Keep focus, shortcut and composition tests in `src/ui/tests/input.rs`.
+- Add model tests beside the behavior they cover. Use the shared NSH headless harness in `src/ui/tests.rs` and add regression cases by feature under `src/ui/tests/`. Keep focus, shortcut and composition tests in `src/ui/tests/input.rs`.
 - Check native menu changes in the desktop app and cover file shortcuts and the Linux popup in headless tests. Check both appearances when changing colors.
 - For changes to focus, shortcuts or composition, also exercise the native desktop app. Distinguish simulated input from physical IME behavior when reporting results.
 - For kernel, file-format or Python tooling changes, run the opt-in integration suite below. It starts loopback kernels and an authenticated Jupyter Server, runs ty and Ruff, and checks uv provisioning in a temporary directory. Package downloads may require network access. The full UI round trip uses a Unix virtual environment layout.
@@ -40,6 +40,19 @@ after an immediate edit and separately from opening a saved notebook with
 an error in the last cell. The edit measurement includes the typing delay
 and can overlap with completion. The fresh open includes file loading,
 tool discovery and language server startup without a typing delay.
+
+For focused release measurements, run
+`cargo test --locked --release <name> -- --ignored --nocapture --test-threads=1`
+with one of these test names at a time.
+
+- `notebook_sync_analysis_timings` measures ty diagnostics after inserting,
+  editing and removing cells, plus a completion request, over four cycles
+  on 5,000 code cells. Removal also restores the first cell's source.
+- `ruff_input_analysis_timings` measures serialization of 5,000 cells without
+  starting Ruff. It reports the median of 31 samples.
+- `outline_typing_analysis_timings` measures 60 simulated keystrokes with a
+  pinned outline and Python analysis disabled. It reports the median and
+  95th percentile at 100, 1,000 and 5,000 cells.
 
 For a more realistic workload on macOS or Linux, use the integration
 environment above and run

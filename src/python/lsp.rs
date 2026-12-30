@@ -1,3 +1,4 @@
+mod notebook;
 mod prefetch;
 
 use super::LineMap;
@@ -298,7 +299,7 @@ impl Connection {
             .await
     }
 
-    // Structural changes reopen the virtual notebook. Edits update only changed cells.
+    // Keep surviving cell documents open across inserts, deletes and moves.
     async fn sync(&mut self, source: &Source) -> Result<Option<LineMap>> {
         self.version += 1;
         let v = self.version;
@@ -312,45 +313,9 @@ impl Connection {
             self.send(update).await?;
             return Ok(Some(map));
         };
-        let cell_uri =
-            |id: crate::notebook::CellId| notebook.join(&format!("marius-cell-{}.py", id.0));
-        let old = &self.cells.0;
-        let current = &source.0;
-        if old.iter().map(|c| c.0).eq(current.iter().map(|c| c.0)) {
-            let mut changes = vec![];
-            for ((id, text), (_, previous)) in current.iter().zip(old) {
-                if !std::sync::Arc::ptr_eq(text, previous) {
-                    let uri = cell_uri(*id)?;
-                    self.published
-                        .insert(uri.to_string(), CellDiagnostics::new(v));
-                    changes.push(json!({"document":{"uri":uri.as_str(),"version":v},"changes":[{"text":**text}]}));
-                }
-            }
-            if !changes.is_empty() {
-                // Editing one cell can affect all others. Unchanged documents
-                // keep their LSP versions even when their diagnostics change.
-                for cell in self.published.values_mut() {
-                    cell.items = None;
-                }
-                self.send(json!({"jsonrpc":"2.0","method":"notebookDocument/didChange","params":{
-                    "notebookDocument":{"uri":notebook.as_str(),"version":v},"change":{"cells":{"textContent":changes}}}})).await?;
-            }
-        } else {
-            self.published.clear();
-            if !old.is_empty() {
-                let docs = old
-                    .iter()
-                    .map(|(id, _)| Ok(json!({"uri":cell_uri(*id)?.as_str()})))
-                    .collect::<Result<Vec<_>>>()?;
-                self.send(
-                    json!({"jsonrpc":"2.0","method":"notebookDocument/didClose","params":{
-                    "notebookDocument":{"uri":notebook.as_str()},"cellTextDocuments":docs}}),
-                )
-                .await?;
-            }
-            // With ty 1.5, opening 5,000 cells in didOpen took about 8 seconds.
-            // Inserting them in one structural edit keeps cell boundaries and
-            // avoids the slow initialization path, including after a reorder.
+        if v == 1 {
+            // ty initializes large notebooks much faster with one insertion
+            // after an empty open than with every cell in didOpen.
             self.send(json!({
                 "jsonrpc": "2.0", "method": "notebookDocument/didOpen",
                 "params": {
@@ -363,34 +328,17 @@ impl Connection {
             }))
             .await?;
             self.version += 1;
-            let mut cells = Vec::with_capacity(current.len());
-            let mut docs = Vec::with_capacity(current.len());
-            for (id, text) in current {
-                let uri = cell_uri(*id)?;
-                self.published
-                    .insert(uri.to_string(), CellDiagnostics::new(self.version));
-                cells.push(json!({"kind":2,"document":uri.as_str()}));
-                docs.push(
-                    json!({"uri":uri.as_str(),"languageId":"python","version":self.version,"text":**text}),
-                );
-            }
-            // Move the two large arrays into the opening update. Embedding them
-            // directly in json! would copy every cell and its source again.
-            let mut update = json!({
-                "jsonrpc": "2.0", "method": "notebookDocument/didChange",
-                "params": {
-                    "notebookDocument": {"uri": notebook.as_str(), "version": self.version},
-                    "change": {"cells": {"structure": {
-                        "array": {"start": 0, "deleteCount": 0}
-                    }}}
-                }
-            });
-            let structure = &mut update["params"]["change"]["cells"]["structure"];
-            structure["array"]["cells"] = Value::Array(cells);
-            structure["didOpen"] = Value::Array(docs);
-            self.send(update).await?;
         }
-        self.cells = source.clone();
+        if let Some(update) = notebook::update(
+            &notebook,
+            self.version,
+            &self.cells,
+            source,
+            &mut self.published,
+        )? {
+            self.send(update).await?;
+            self.cells = source.clone();
+        }
         Ok(None)
     }
 

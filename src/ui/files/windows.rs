@@ -245,7 +245,7 @@ impl Windows {
                         && !s.file.dirty()
                         && s.is_blank()
                         && !s.runtime.connected()
-                        && !s.runtime.choosing()
+                        && !s.runtime.changing_connection()
                         && !s.kernels.creating.get_untracked()
                         && !s.server_open.get_untracked()
                 })
@@ -327,17 +327,34 @@ async fn finish(books: &[(WindowRef, Session)]) -> bool {
                 path.as_ref()
                     .map_or_else(|| "Untitled.ipynb".to_owned(), |p| p.display().to_string())
             });
-            let choice = alert_dialog()
+            let mut dialog = alert_dialog()
                 .title("Leave this notebook?")
                 .description(format!(
-                    "{name}\nUnsaved changes will be lost and any running code will stop."
+                    "{name}\nClosing stops running code. Discarding loses unsaved changes."
                 ))
-                .cancel("cancel", "Cancel")
-                .destructive("discard", "Discard and close")
-                .show()
-                .await;
-            if !matches!(choice, Ok(answer) if answer.action.as_deref() == Some("discard")) {
+                .cancel("cancel", "Cancel");
+            if session.file.dirty() {
+                dialog = dialog.action("save", "Save");
+            }
+            let dialog = dialog.destructive("discard", "Discard and close");
+            let Ok(answer) = dialog.show().await else {
                 return false;
+            };
+            match answer.action.as_deref() {
+                Some("discard") => {}
+                Some("save") => match session.try_save(false).await {
+                    Ok(true) if !session.file.dirty() => {}
+                    Ok(true) => {
+                        message("The notebook changed during the save. Review it before closing.");
+                        return false;
+                    }
+                    Ok(false) => return false,
+                    Err(error) => {
+                        message(format!("Could not save notebook. {error:#}"));
+                        return false;
+                    }
+                },
+                _ => return false,
             }
         }
         revisions.push((
@@ -353,7 +370,7 @@ async fn finish(books: &[(WindowRef, Session)]) -> bool {
             .any(|((_, s), &(revision, pending))| {
                 s.file.revision.get_untracked() != revision
                     || s.runtime.pending.get_untracked() > pending
-                    || s.runtime.choosing()
+                    || s.runtime.changing_connection()
             })
     };
     if !changed() {

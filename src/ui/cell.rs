@@ -206,50 +206,67 @@ fn gap(session: Session, after: Option<CellId>) -> impl IntoElement {
 }
 
 fn open_notebook(session: Session) -> impl IntoElement {
-    view().items_center().mt(px(12.0)).child(
-        toolbar::control("open-notebook", "Open notebook", move || {
-            session.choose_notebook()
-        })
-        .w(auto())
-        .px(px(10.0))
-        .gap(px(8.0))
-        .child(Icon::Folder.draw(17.0, theme::ACCENT))
+    view()
+        .items_center()
+        .mt(px(12.0))
+        .gap(px(10.0))
         .child(
-            text("Open Notebook…")
-                .text_size(px(13.0))
-                .text_color(theme::TEXT),
-        )
-        .child(
-            text(if nsh_core::element::apple_keys() {
-                "⌘O"
-            } else {
-                "Ctrl+O"
-            })
+            text(format!(
+                "{}  Run and advance     ·     {}  Commands",
+                nsh_core::element::key_label("shift+enter"),
+                nsh_core::element::key_label(super::shortcuts::PALETTE)
+            ))
+            .test_id("start-hints")
             .text_size(px(12.0))
             .text_color(theme::TEXT_SECONDARY),
-        ),
-    )
+        )
+        .child(
+            toolbar::control("open-notebook", "Open notebook", move || {
+                session.choose_notebook()
+            })
+            .w(auto())
+            .px(px(10.0))
+            .gap(px(8.0))
+            .child(Icon::Folder.draw(17.0, theme::ACCENT))
+            .child(
+                text("Open Notebook…")
+                    .text_size(px(13.0))
+                    .text_color(theme::TEXT),
+            )
+            .child(
+                text(if nsh_core::element::apple_keys() {
+                    "⌘O"
+                } else {
+                    "Ctrl+O"
+                })
+                .text_size(px(12.0))
+                .text_color(theme::TEXT_SECONDARY),
+            ),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Activity {
     Queued,
     Running,
+    Stale,
     Finished(Outcome),
 }
 
 fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement {
     let activity = computed(move || {
-        if session.runtime.running.get() == Some(row.id) {
+        if session.runtime.running() == Some(row.id) {
             return Some(Activity::Running);
         }
         if session.runtime.queued(row.id) {
             return Some(Activity::Queued);
         }
-        let (revision, outcome) = row.last_run.get()?;
-        row.cell.with(|cell| {
-            (cell.source_revision() == revision).then_some(Activity::Finished(outcome))
-        })
+        if row.cell.with(marius::notebook::Cell::output_is_stale) {
+            return Some(Activity::Stale);
+        }
+        row.output_view
+            .with(|view| view.last_run)
+            .map(Activity::Finished)
     });
     view()
         .flex_row()
@@ -291,6 +308,7 @@ fn gutter(session: Session, row: Row, selected: Memo<bool>) -> impl IntoElement 
 
 fn indicator(id: CellId, state: Activity) -> impl IntoElement {
     let (name, icon, color) = match state {
+        Activity::Stale => ("Stale", Icon::Edited, theme::WARNING),
         Activity::Queued => ("Queued", Icon::Waiting, theme::TEXT_SECONDARY),
         Activity::Running => ("Running", Icon::Running, theme::ACCENT),
         Activity::Finished(Outcome::Completed) => ("Completed", Icon::Complete, theme::ACCENT),
@@ -299,10 +317,15 @@ fn indicator(id: CellId, state: Activity) -> impl IntoElement {
             ("Interrupted", Icon::Interrupted, theme::TEXT_SECONDARY)
         }
     };
+    let label = if state == Activity::Stale {
+        "Code changed since this result. Run again to update it."
+    } else {
+        name
+    };
     view()
         .test_id(&format!("{}-{}", name.to_lowercase(), id.0))
-        .label(name)
-        .tooltip(toolbar::hint(name))
+        .label(label)
+        .tooltip(toolbar::hint(label))
         .size(px(15.0))
         .when(
             state == Activity::Running && !nsh_core::element::reduce_motion(),
@@ -335,10 +358,43 @@ pub(super) fn document_view(doc: text_view::Document) -> impl IntoElement {
         .text_color(theme::TEXT)
 }
 
-fn markdown(session: Session, id: CellId, at: Position, source: &str) -> View {
+fn markdown(
+    session: Session,
+    id: CellId,
+    at: Position,
+    revision: u64,
+    source: std::sync::Arc<String>,
+) -> AnyElement {
+    let large_markdown = source.len() > 8192;
+    let cache = session.markdown.get();
+    let prepare = move || std::sync::Arc::unwrap_or_clone(cache.parse(id, revision, &source));
+    if !large_markdown {
+        return sections(session, id, at, prepare()).into_element();
+    }
+    // The dynamic preview owns this task. Editing or recycling it drops
+    // the receiver, so a late result cannot replace the current cell.
+    let parsed = stored(None);
+    let ready = signal(false);
+    spawn(async move {
+        parsed.replace(blocking(prepare).await.ok());
+        ready.set(true);
+    });
+    when(
+        move || ready.get(),
+        move || match parsed.replace(None) {
+            Some(doc) => sections(session, id, at, doc).into_element(),
+            None => text("Could not preview Markdown. Click to edit.")
+                .text_color(theme::ERROR)
+                .into_element(),
+        },
+    )
+    .otherwise(|| view().h(px(SOURCE_HEIGHT)))
+    .into_element()
+}
+
+fn sections(session: Session, id: CellId, at: Position, doc: text_view::Document) -> View {
     // A virtual list scrolls by item and offset. Keep references and footnotes
     // resolved across the whole cell, then measure each section within the item.
-    let doc = parse_markdown(source);
     let mut sections = Vec::new();
     let mut start = 0;
     let mut section = text_view::Document::default();
@@ -397,7 +453,10 @@ fn preview(
     click: Stored<Option<Point<Points>>>,
 ) -> impl IntoElement {
     let padding = px(SOURCE_PADDING);
-    let content = computed(move || row.cell.with(|cell| (cell.kind, cell.shared_source())));
+    let content = computed(move || {
+        row.cell
+            .with(|cell| (cell.kind, cell.source_revision(), cell.shared_source()))
+    });
     view()
         .test_id(&format!("source-{}", row.id.0))
         .p(padding)
@@ -410,7 +469,7 @@ fn preview(
             session.select(at.index(), true);
         })
         .child(dynamic(move || {
-            let (kind, source) = content.get();
+            let (kind, revision, source) = content.get();
             if source.is_empty() {
                 return text(match kind {
                     Kind::Code => "Write code…",
@@ -423,10 +482,10 @@ fn preview(
                 .into_element();
             }
             if kind == Kind::Code {
-                return super::lines::code(source.as_str(), language(session, kind));
+                return super::lines::code(source, language(session, kind));
             }
             if kind == Kind::Markdown {
-                markdown(session, row.id, at, &source).into_element()
+                markdown(session, row.id, at, revision, source)
             } else {
                 let value = SharedString::from(std::sync::Arc::<str>::from(source.as_str()));
                 super::lines::render(value, theme::TEXT, SOURCE_SIZE, SOURCE_HEIGHT)

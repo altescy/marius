@@ -10,18 +10,17 @@ pub enum Change {
 }
 
 impl Change {
-    pub(super) fn read(content: &Content) -> Option<Self> {
+    pub(super) fn read(content: &mut Content) -> Option<Self> {
         match content {
-            Content::CommOpen(msg) if msg.target_name == "jupyter.widget" => Some(Self::Open(
-                msg.comm_id.0.clone(),
-                msg.data.get("state")?.clone(),
-            )),
+            Content::CommOpen(msg) if msg.target_name == "jupyter.widget" => {
+                Some(Self::Open(msg.comm_id.0.clone(), msg.data.remove("state")?))
+            }
             Content::CommMsg(msg)
                 if matches!(msg.data.get("method")?.as_str()?, "update" | "echo_update") =>
             {
                 Some(Self::Update(
                     msg.comm_id.0.clone(),
-                    msg.data.get("state")?.clone(),
+                    msg.data.remove("state")?,
                 ))
             }
             Content::CommClose(msg) => Some(Self::Close(msg.comm_id.0.clone())),
@@ -59,9 +58,9 @@ pub(super) struct Captures {
 impl Captures {
     pub fn route(
         &mut self,
-        message: &jupyter_protocol::JupyterMessage,
+        message: &mut jupyter_protocol::JupyterMessage,
     ) -> anyhow::Result<Option<Change>> {
-        if let Some(change) = Change::read(&message.content) {
+        if let Some(change) = Change::read(&mut message.content) {
             match &change {
                 Change::Open(id, state) if state["_model_name"] == "OutputModel" => {
                     self.models.insert(
@@ -104,7 +103,7 @@ impl Captures {
                 },
             )));
         }
-        Ok(super::response::output(message.content.clone())?
+        Ok(super::response::output(&mut message.content)?
             .map(|out| Change::Append(id.clone(), out, std::mem::take(clear))))
     }
 }

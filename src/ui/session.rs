@@ -13,20 +13,31 @@ use super::{
     files::{FileState, Workspace},
 };
 
+// Output controls share a lifetime. Keep one signal per cell and allocate
+// table pagination state only when a table is expanded.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct OutputView {
+    pub collapsed: bool,
+    pub last_run: Option<marius::kernel::Outcome>,
+    pub table_rows: std::collections::HashMap<usize, usize>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Row {
     pub id: CellId,
     pub cell: Signal<Cell>,
-    pub collapsed: Signal<bool>,
-    pub table_rows: Signal<std::collections::HashMap<usize, usize>>,
-    pub last_run: Signal<Option<(u64, marius::kernel::Outcome)>>,
+    pub output_view: Signal<OutputView>,
     pub selections: Signal<Vec<EditorSelection>>,
     pub diagnostics: Signal<Vec<EditorDiagnostic>>,
 }
 
 impl Row {
+    pub fn collapsed(self) -> bool {
+        self.output_view.with(|view| view.collapsed)
+    }
+
     pub fn output_toggle_label(self) -> &'static str {
-        if self.collapsed.get() {
+        if self.collapsed() {
             "Show output"
         } else {
             "Collapse output"
@@ -34,13 +45,22 @@ impl Row {
     }
 
     pub fn reset_output_view(self) {
-        self.collapsed.set(false);
-        self.table_rows.update(|tables| tables.clear());
+        self.output_view.set(OutputView::default());
+    }
+
+    pub fn set_last_run(self, outcome: Option<marius::kernel::Outcome>) {
+        if self
+            .output_view
+            .with_untracked(|view| view.last_run != outcome)
+        {
+            self.output_view.update(|view| view.last_run = outcome);
+        }
     }
 
     pub fn toggle_output(self) {
         if self.cell.with_untracked(|cell| !cell.outputs.is_empty()) {
-            self.collapsed.update(|value| *value = !*value);
+            self.output_view
+                .update(|view| view.collapsed = !view.collapsed);
         }
     }
 
@@ -48,9 +68,7 @@ impl Row {
         Self {
             id: cell.id,
             cell: signal(cell),
-            collapsed: signal(false),
-            table_rows: signal(Default::default()),
-            last_run: signal(None),
+            output_view: signal(OutputView::default()),
             selections: signal(vec![]),
             diagnostics: signal(vec![]),
         }
@@ -71,6 +89,7 @@ pub(super) struct Session {
     pub line_numbers: Signal<bool>,
     pub visible: Signal<Option<(usize, usize)>>,
     pub list: ElementRef,
+    pub markdown: Stored<super::markdown::Cache>,
     pub outline: super::outline::Outline,
     pub file: FileState,
     pub runtime: Runtime,
@@ -89,12 +108,12 @@ impl Session {
                 .cells
                 .push(Cell::new(CellId(1), String::new(), Kind::Code));
         }
+        let file = FileState::new(workspace, &document);
         let rows = document
             .cells
             .into_iter()
             .map(|cell| (cell.id, Row::new(cell)))
             .collect::<IndexMap<_, _>>();
-        let file = FileState::new(workspace, document.origin, document.fields);
         let session = Self {
             owner: Owner::current(),
             next_id: stored(rows.len() as u64 + 1),
@@ -108,6 +127,7 @@ impl Session {
             line_numbers: signal(false),
             visible: signal(None),
             list: element_ref(),
+            markdown: stored(Default::default()),
             outline: super::outline::Outline::new(),
             file,
             runtime: Runtime::new(),

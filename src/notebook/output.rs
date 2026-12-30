@@ -1,8 +1,21 @@
 mod media;
 
+use super::{TablePreview, table::TableDisplay};
 pub use media::{Audio, AudioFormat, Video, VideoFormat};
 use serde_json::Value;
 use std::sync::Arc;
+
+pub const PLOTLY_MIME: &str = "application/vnd.plotly.v1+json";
+
+/// Notebook-specific actions in precedence order. Static representations
+/// retain their lazy iterator across renderer failures.
+pub enum Presentation {
+    Widget(String),
+    Plotly(Option<DisplayCandidates>),
+    Table(TablePreview),
+    TableViewer(DisplayCandidates),
+    Preview(DisplayCandidates),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output(pub Arc<Value>);
@@ -147,6 +160,26 @@ impl Iterator for DisplayCandidates {
 }
 
 impl Output {
+    pub fn presentation(&self) -> Presentation {
+        let data = &self.0["data"];
+        if let Some(id) = data["application/vnd.jupyter.widget-view+json"]["model_id"].as_str() {
+            return Presentation::Widget(id.to_owned());
+        }
+        if data[PLOTLY_MIME]["data"].is_array() {
+            let candidates = self.display_candidates();
+            return Presentation::Plotly(candidates.has_non_html().then_some(candidates));
+        }
+        if self.needs_table_check()
+            && let Some(table) = self.table_display()
+        {
+            return match table {
+                TableDisplay::Inline(preview) => Presentation::Table(preview),
+                TableDisplay::Viewer => Presentation::TableViewer(self.display_candidates()),
+            };
+        }
+        Presentation::Preview(self.display_candidates())
+    }
+
     /// Collect only format keys in display order. Keep payloads in the shared output.
     pub fn display_candidates(&self) -> DisplayCandidates {
         let data = &self.0["data"];
@@ -317,6 +350,21 @@ fn plain(chars: impl Iterator<Item = char>, limit: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn widget_then_plotly_take_priority_over_a_valid_table() {
+        let mut data = json!({"application/vnd.dataresource+json":{
+            "schema":{"fields":[{"name":"A"}]}, "data":[{"A":42}]
+        }});
+        let present = |data: &Value| Output::new(json!({"data":data})).presentation();
+        assert!(matches!(present(&data), Presentation::Table(_)));
+        data[PLOTLY_MIME] = json!({"data":[]});
+        assert!(matches!(present(&data), Presentation::Plotly(None)));
+        data["text/plain"] = json!("summary");
+        assert!(matches!(present(&data), Presentation::Plotly(Some(_))));
+        data["application/vnd.jupyter.widget-view+json"] = json!({"model_id":"slider"});
+        assert!(matches!(present(&data), Presentation::Widget(id) if id == "slider"));
+    }
 
     #[test]
     fn candidates_keep_priority_and_resume_without_rechecking_images() {

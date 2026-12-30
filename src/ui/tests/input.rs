@@ -90,6 +90,21 @@ fn selecting_output_copies_text_independently_of_the_editor() {
 }
 
 #[test]
+fn repeated_backspace_refreshes_server_filtered_member_candidates() {
+    let mut app = launch(Root::of::<CompletionLayout>());
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "foo.timeit").unwrap();
+    app.wait_for("text:timeit").unwrap();
+    for _ in 0..2 {
+        app.press_key("backspace").unwrap();
+    }
+    app.press_key("r").unwrap();
+    app.wait_for("text:timer").unwrap();
+    app.press_key("tab").unwrap();
+    assert!(app.shows("foo.timer"));
+}
+
+#[test]
 fn deleting_the_member_trigger_dismisses_completion_before_enter() {
     let mut app = launch(Root::of::<CompletionLayout>());
     app.wait_for("id:editor").unwrap();
@@ -877,4 +892,91 @@ fn undo_cut_ignores_results_from_the_removed_execution() {
     assert_eq!(saved.cells[0].count, None);
     assert_eq!(saved.cells[0].outputs.len(), 1);
     assert_eq!(saved.cells[0].outputs[0].0["text"], "started\n");
+}
+
+#[test]
+fn composition_is_transient_until_commit_and_escape_returns_to_navigation() {
+    let mut app = start();
+    app.press_key("down").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    let reading = "\u{306b}\u{307b}\u{3093}";
+    let committed = "\u{65e5}\u{672c}";
+    app.compose("id:editor", reading).unwrap();
+    app.compose("id:editor", committed).unwrap();
+    app.type_text("id:editor", committed).unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:editor", Duration::from_secs(1))
+        .unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.starts_with(&format!("{committed}# Reconstruct")))
+    );
+    app.press_key("mod+z").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .all(|s| !s.contains(reading) && !s.contains(committed))
+    );
+    app.press_key("up").unwrap();
+    assert!(app.shows("Cell 1 of 1000"));
+}
+
+#[test]
+fn composing_input_suppresses_notebook_shortcuts() {
+    let mut app = start();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.compose("id:editor", "\u{306b}").unwrap();
+    app.press_key("shift+enter").unwrap();
+    assert!(app.shows("Cell 1 of 1000"));
+    assert_eq!(app.screen().count("id:editor").unwrap(), 1);
+}
+
+#[test]
+fn caret_survives_a_round_trip_to_the_last_cell() {
+    let mut app = start();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "before").unwrap();
+    app.press("id:last").unwrap();
+    app.wait_for("id:cell-1000").unwrap();
+    app.press("id:first").unwrap();
+    app.wait_for("id:cell-1").unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.type_text("id:editor", "after").unwrap();
+    app.press_key("escape").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.starts_with("beforeafterimport"))
+    );
+}
+
+#[test]
+fn palette_filters_and_restores_the_active_editor() {
+    let mut app = launch(Root::of::<crate::ui::App>());
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "hello").unwrap();
+    app.press_key("mod+shift+p").unwrap();
+    app.wait_for("id:palette").unwrap();
+    for key in ["d", "a", "r", "k"] {
+        app.press_key(key).unwrap();
+    }
+    app.press_key("enter").unwrap();
+    app.wait_for_gone("id:palette", Duration::from_secs(1))
+        .unwrap();
+    app.wait_for("id:editor").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for("id:source-1").unwrap();
+    assert!(app.screen().texts().iter().any(|t| t.contains("hello")));
+    app.press("id:commands").unwrap();
+    app.wait_for("id:palette").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:palette", Duration::from_secs(1))
+        .unwrap();
 }

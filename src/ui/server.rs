@@ -57,7 +57,13 @@ pub(super) fn render(s: Session) -> impl IntoElement {
     )
 }
 
-fn field(id: &str, hint: &str, secret: bool, value: Signal<String>) -> impl IntoElement {
+fn field(
+    id: &str,
+    hint: &str,
+    secret: bool,
+    value: Signal<String>,
+    invalidate: impl Fn() + 'static,
+) -> impl IntoElement {
     view()
         .p(px(10.0))
         .rounded(px(6.0))
@@ -72,7 +78,10 @@ fn field(id: &str, hint: &str, secret: bool, value: Signal<String>) -> impl Into
                 .auto_focus(!secret)
                 .masked(secret)
                 .text_color(theme::TEXT)
-                .on_change(move |v: &str| value.set(v.to_owned())),
+                .on_change(move |v: &str| {
+                    value.set(v.to_owned());
+                    invalidate();
+                }),
         )
 }
 
@@ -83,13 +92,22 @@ fn remote(s: Session) -> impl IntoElement {
     let busy = signal(false);
     let kernels = stored(Vec::new());
     let labels = signal(Vec::<String>::new());
+    let generation = stored(0_u64);
+    let invalidate = move || {
+        generation.with(|g| *g += 1);
+        kernels.with(Vec::clear);
+        labels.set(vec![]);
+        busy.set(false);
+        status.set(String::new());
+    };
     let submit = move || {
         if busy.get_untracked() {
             return;
         }
         let address = url.get_untracked();
         let credential = token.get_untracked();
-        labels.set(vec![]);
+        invalidate();
+        let request = generation.get();
         busy.set(true);
         status.set("Looking for kernels…".into());
         spawn(async move {
@@ -98,6 +116,9 @@ fn remote(s: Session) -> impl IntoElement {
                 server.kernels().await
             })
             .await;
+            if generation.get() != request {
+                return;
+            }
             busy.set(false);
             match result {
                 Ok(Ok(choices)) => {
@@ -129,8 +150,15 @@ fn remote(s: Session) -> impl IntoElement {
             "https://server.example/user/me/",
             false,
             url,
+            invalidate,
         ))
-        .child(field("server-token", "Token (optional)", true, token))
+        .child(field(
+            "server-token",
+            "Token (optional)",
+            true,
+            token,
+            invalidate,
+        ))
         .child(
             view()
                 .flex_row()
@@ -147,7 +175,9 @@ fn remote(s: Session) -> impl IntoElement {
         .child(scroll().flex_1().child(dynamic(move || {
             view().children(labels.get().into_iter().enumerate().map(|(index, label)| {
                 button(&format!("kernel-{index}"), label, move || {
-                    let kernel = kernels.with(|v| v[index].clone());
+                    let Some(kernel) = kernels.with(|v| v.get(index).cloned()) else {
+                        return;
+                    };
                     s.server_open.set(false);
                     s.choose_kernel(Choice::Remote(kernel));
                 })

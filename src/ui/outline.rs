@@ -5,7 +5,7 @@ use marius::notebook::{CellId, Kind};
 use nsh_base::text_view::Block;
 use nsh_core::{element::watch_measure, prelude::*};
 
-use super::{cell, icons::Icon, session::Session, theme, toolbar};
+use super::{icons::Icon, session::Session, theme, toolbar};
 
 const ROW: f32 = 34.0;
 
@@ -18,8 +18,7 @@ struct Heading {
     title: String,
 }
 
-fn headings(cell: CellId, revision: u64, source: &str) -> Vec<Heading> {
-    let doc = cell::parse_markdown(source);
+fn headings(cell: CellId, revision: u64, doc: &nsh_base::text_view::Document) -> Vec<Heading> {
     let mut out = Vec::new();
     for (index, block) in doc.blocks.iter().enumerate() {
         let Block::Heading { level, .. } = block else {
@@ -47,6 +46,7 @@ fn headings(cell: CellId, revision: u64, source: &str) -> Vec<Heading> {
 pub(super) struct Outline {
     pub open: Signal<bool>,
     pinned: Signal<bool>,
+    revision: Signal<u64>,
     items: Signal<Vec<Heading>>,
     cursor: Signal<Option<usize>>,
     chosen: Signal<Option<(CellId, usize)>>,
@@ -60,6 +60,7 @@ impl Outline {
         Self {
             open: signal(false),
             pinned: signal(false),
+            revision: signal(0),
             items: signal(vec![]),
             cursor: signal(None),
             chosen: signal(None),
@@ -67,6 +68,10 @@ impl Outline {
             reading: signal(None),
             at_end: signal(false),
         }
+    }
+
+    pub fn markdown_changed(self) {
+        self.revision.update(|v| *v += 1);
     }
 
     pub fn floating(self) -> bool {
@@ -141,39 +146,39 @@ impl Session {
 
     pub fn watch_outline(self) {
         let outline = self.outline;
-        let sources = computed(move || {
-            if !outline.open.get() {
-                return None;
-            }
-            Some(self.rows.with(|rows| {
-                rows.values()
-                    .filter_map(|row| {
-                        row.cell.with(|cell| {
-                            (cell.kind == Kind::Markdown)
-                                .then(|| (row.id, cell.source_revision(), cell.shared_source()))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            }))
-        });
-        // Reuse unchanged cells across moves and edits. Only parse offscreen
-        // content on demand, outside the UI thread.
         let cache = stored(HashMap::<(CellId, u64), Arc<Vec<Heading>>>::new());
         let generation = stored(0_u64);
         effect(move || {
             let version = generation.get() + 1;
             generation.replace(version);
-            let Some(sources) = sources.get() else { return };
+            if !outline.open.get() {
+                return;
+            }
+            // Track structure and Markdown changes only. Code edits and
+            // streaming outputs should never rescan the entire notebook.
+            outline.revision.get();
+            let sources = self.rows.with(|rows| {
+                rows.values()
+                    .filter_map(|row| {
+                        row.cell.with_untracked(|cell| {
+                            (cell.kind == Kind::Markdown)
+                                .then(|| (row.id, cell.source_revision(), cell.shared_source()))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
             let mut parsed = cache.get();
+            let markdown = self.markdown.get();
             spawn(async move {
                 let result = blocking(move || {
                     let mut next = HashMap::new();
                     let mut items = Vec::new();
                     for (id, revision, source) in sources {
                         let key = (id, revision);
-                        let group = parsed
-                            .remove(&key)
-                            .unwrap_or_else(|| Arc::new(headings(id, revision, &source)));
+                        let group = parsed.remove(&key).unwrap_or_else(|| {
+                            let doc = markdown.parse(id, revision, &source);
+                            Arc::new(headings(id, revision, &doc))
+                        });
                         items.extend(group.iter().cloned());
                         next.insert(key, group);
                     }

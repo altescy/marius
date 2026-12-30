@@ -3,7 +3,7 @@ use nsh_core::{
     prelude::*,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Icon {
     Notebook,
     Contents,
@@ -13,6 +13,7 @@ pub(super) enum Icon {
     Waiting,
     Running,
     Complete,
+    Edited,
     Error,
     Warning,
     Interrupted,
@@ -36,6 +37,18 @@ pub(super) enum Icon {
 
 impl Icon {
     pub fn draw(self, size: f32, color: AdaptiveColor) -> impl IntoElement {
+        // Row recycling can mount the same icon hundreds of times per second.
+        // Only the fixed SVG sources are shared. Size and tint belong to each view.
+        thread_local! {
+            static SOURCES: std::cell::RefCell<std::collections::HashMap<Icon, ImageSrc>> = Default::default();
+        }
+        let source = SOURCES.with_borrow_mut(|sources| {
+            sources.entry(self).or_insert_with(|| self.source()).clone()
+        });
+        svg(source).size(px(size)).text_color(color)
+    }
+
+    fn source(self) -> ImageSrc {
         let path = match self {
             Self::Contents => "M3 5h.6M3 12h.6M3 19h.6M9 5h12M9 12h12M9 19h9",
             Self::Pin => "M15 3l6 6-2.5 1-4.5 5-.2 3.8L5.2 10.2 9 10l5-4.5ZM9.5 14.5l-6 6",
@@ -43,6 +56,7 @@ impl Icon {
             Self::Folder => "M3 8v-2q0-2 2-2h4l3 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2V8ZM3 10h18",
             Self::Waiting => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
             Self::Running => "M12 3a9 9 0 1 1-8 5",
+            Self::Edited => "M15 5l4 4M4 20l4-1 13-13-4-4L4 15ZM13 20h8",
             Self::Complete => "M4.5 12.5 10 18 20 6",
             Self::Error => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7.5v5M12 16v.3",
             Self::Warning => {
@@ -78,10 +92,8 @@ impl Icon {
             "none"
         };
         let stroke = if matches!(self, Self::More) { 3.6 } else { 1.9 };
-        svg(ImageSrc::svg_markup(&format!(
+        ImageSrc::svg_markup(&format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="{fill}" stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
-        )))
-        .size(px(size))
-        .text_color(color)
+        ))
     }
 }

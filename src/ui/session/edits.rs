@@ -18,6 +18,7 @@ pub(super) enum Edit {
         kind: Option<Kind>,
         outputs: Vec<Output>,
         count: Option<usize>,
+        output_source: Option<std::sync::Arc<String>>,
     },
 }
 
@@ -50,11 +51,13 @@ impl Session {
                     kind,
                     outputs,
                     count,
+                    output_source,
                 } = edit
                     && *cell == row.cell
                 {
                     outputs.clear();
                     *count = None;
+                    *output_source = None;
                     return kind.is_some();
                 }
                 true
@@ -72,7 +75,7 @@ impl Session {
 
     fn detach(self, row: Row) -> Box<Detached> {
         self.runtime.forget_displays(row.id);
-        row.last_run.set(None);
+        row.set_last_run(None);
         row.diagnostics.set(Vec::new());
         // Reactivating a removed cell must not accept a pending kernel
         // response for its old session ID. Keep its on-disk ID intact.
@@ -118,27 +121,39 @@ impl Session {
                 mut kind,
                 mut outputs,
                 mut count,
+                mut output_source,
             } => {
                 let id = cell.with_untracked(|c| c.id);
                 let row = self.rows.with_untracked(|rows| rows[&id]);
                 self.runtime.forget_displays(id);
                 row.reset_output_view();
-                row.last_run.set(None);
                 cell.update(|cell| {
                     if let Some(kind) = &mut kind {
                         std::mem::swap(kind, &mut cell.kind);
                     }
                     std::mem::swap(&mut outputs, &mut cell.outputs);
                     std::mem::swap(&mut count, &mut cell.count);
+                    // A clear during a run can still be followed by more
+                    // output from the same submission.
+                    if self.runtime.running() != Some(id) {
+                        std::mem::swap(&mut output_source, &mut cell.output_source);
+                    }
                 });
-                if kind.is_some() {
-                    self.invalidate_diagnostics(row);
+                if let Some(previous) = kind {
+                    let current = cell.with_untracked(|c| c.kind);
+                    if [previous, current].contains(&Kind::Code) {
+                        self.invalidate_diagnostics(row);
+                    }
+                    if [previous, current].contains(&Kind::Markdown) {
+                        self.outline.markdown_changed();
+                    }
                 }
                 Edit::State {
                     cell,
                     kind,
                     outputs,
                     count,
+                    output_source,
                 }
             }
         }
@@ -149,15 +164,28 @@ impl Session {
         self.history
             .with(|history| history.record(inverse, before, after));
         self.reveal(after);
-        self.file.changed();
+        self.document_changed(None);
+    }
+
+    fn can_replay(self, redo: bool) -> bool {
+        self.history
+            .with(|history| match history.next_operation(redo) {
+                Some(Edit::State {
+                    cell,
+                    kind: Some(_),
+                    ..
+                }) => !self.runtime.dispatched(cell.with_untracked(|c| c.id)),
+                Some(_) => true,
+                None => false,
+            })
     }
 
     pub fn can_undo_cell(self) -> bool {
-        self.history.with(|history| history.can_undo())
+        self.can_replay(false)
     }
 
     pub fn can_redo_cell(self) -> bool {
-        self.history.with(|history| history.can_redo())
+        self.can_replay(true)
     }
 
     pub fn undo_cell(self) {
@@ -169,6 +197,9 @@ impl Session {
     }
 
     fn replay(self, redo: bool) {
+        if !self.can_replay(redo) {
+            return;
+        }
         batch(|| {
             let index = self.history.with(|history| {
                 if redo {
@@ -179,7 +210,7 @@ impl Session {
             });
             if let Some(index) = index {
                 self.reveal(index);
-                self.file.changed();
+                self.document_changed(None);
             }
         });
     }
@@ -259,7 +290,7 @@ impl Session {
 
     pub fn change_kind(self, kind: Kind) {
         let row = self.current();
-        if row.cell.with_untracked(|cell| cell.kind == kind) {
+        if self.runtime.dispatched(row.id) || row.cell.with_untracked(|cell| cell.kind == kind) {
             return;
         }
         if kind == Kind::Code
@@ -281,7 +312,7 @@ impl Session {
         {
             self.reset_cell(None);
         } else {
-            row.last_run.set(None);
+            row.set_last_run(None);
         }
     }
 
@@ -293,6 +324,7 @@ impl Session {
                 kind,
                 outputs: vec![],
                 count: None,
+                output_source: None,
             });
             self.record(inverse, index);
         });
