@@ -34,6 +34,11 @@ default, unless it already does. To change this later, select a notebook
 in Finder, choose **File > Get Info**, select an app under **Open with**,
 then click **Change All**.
 
+Once you've launched Marius, select an `.ipynb` file in Finder and press
+**Space** to preview Markdown, code, saved text output and PNG images.
+Quick Look never runs cells or loads external images. It limits previews
+to files up to 16 MiB and may shorten long cells or omit large images.
+
 ## Get started
 
 1. Launch Marius or [run it from source](docs/build.md).

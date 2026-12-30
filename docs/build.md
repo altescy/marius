@@ -43,6 +43,19 @@ See the [user guide](guide.md) to run your first cell. For development,
 see the [design principles](../ARCHITECTURE.md) and
 [development and test instructions](../AGENTS.md).
 
+## Quick Look
+
+The macOS build uses `xcrun swiftc` to compile a sandboxed Quick Look
+extension and signs it before signing the app. Run
+`sh packaging/macos/quicklook/test.sh` to test preview generation on macOS.
+
+After building, launch `target/Marius.app` once so macOS can register the
+extension. Use `pluginkit -mAv -i com.altescy.marius.quicklook` to check
+which copy is registered. In Finder, select a synthetic notebook with a
+heading, code, saved text output and a PNG figure, then press **Space**.
+Check both appearances. You can also run `qlmanage -p path/to/sample.ipynb`.
+Running the unbundled binary with Cargo does not install the extension.
+
 ## Release on macOS
 
 Before the first release, make `altescy/marius` public so Homebrew can
