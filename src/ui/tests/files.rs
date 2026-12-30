@@ -145,3 +145,110 @@ fn dirty_tracks_saved_contents_across_source_and_cell_history() {
     app.press_key("z").unwrap();
     assert!(app.shows("saved.ipynb"));
 }
+
+#[test]
+fn save_on_close_waits_for_success_and_respects_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("kept.ipynb");
+    let mut app = launch(crate::root());
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "saved_on_close").unwrap();
+    app.press_key("escape").unwrap();
+    app.on_dialog(|dialog| {
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Cancel", "Save", "Discard and close"]
+        );
+        nsh_testing::DialogAnswer::Press("Save".into())
+    });
+    app.on_save_dialog(None).unwrap();
+    app.press_window_close("main").unwrap();
+    assert!(app.shows("● Untitled.ipynb"));
+    app.on_save_dialog(Some(path.clone())).unwrap();
+    app.press_window_close("main").unwrap();
+    app.wait_for_gone("id:notebook", Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        Document::open(&path).unwrap().cells[0].source(),
+        "saved_on_close"
+    );
+}
+
+fn wait_for_dialog(app: &mut Headless) {
+    let start = std::time::Instant::now();
+    while app.pending_dialog().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        app.wait(Duration::from_millis(10)).unwrap();
+    }
+}
+
+#[test]
+fn save_conflict_on_close_preserves_both_versions() {
+    use nsh_testing::DialogAnswer;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("shared.ipynb");
+    Document::blank().save(path.clone()).unwrap();
+    let mut app = launch(crate::root());
+    app.on_open_dialog(vec![path.clone()]).unwrap();
+    app.press_key("mod+o").unwrap();
+    app.wait_for("text:shared.ipynb").unwrap();
+    app.press_key("enter").unwrap();
+    app.type_text("id:editor", "local").unwrap();
+    app.press_key("escape").unwrap();
+    std::fs::write(&path, "external").unwrap();
+    app.answer_dialogs_myself();
+    app.press_window_close("main").unwrap();
+    app.answer_dialog(DialogAnswer::Press("Save".into()))
+        .unwrap();
+    wait_for_dialog(&mut app);
+    assert!(
+        app.pending_dialog()
+            .unwrap()
+            .message
+            .as_ref()
+            .unwrap()
+            .contains("changed on disk")
+    );
+    app.answer_dialog(DialogAnswer::Press("OK".into())).unwrap();
+    assert!(app.shows("● shared.ipynb"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+    let copy = tmp.path().join("copy.ipynb");
+    app.on_save_dialog(Some(copy.clone())).unwrap();
+    app.press_key("mod+shift+s").unwrap();
+    app.wait_for("text:copy.ipynb").unwrap();
+    assert_eq!(Document::open(&copy).unwrap().cells[0].source(), "local");
+}
+
+#[test]
+fn save_then_cancel_quit_keeps_both_windows_open() {
+    use nsh_testing::DialogAnswer;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("first.ipynb");
+    let mut app = launch(crate::root());
+    app.press_key("m").unwrap();
+    app.press_key("mod+n").unwrap();
+    app.press_key("r").unwrap();
+    app.on_save_dialog(Some(path.clone())).unwrap();
+    app.answer_dialogs_myself();
+    app.quit_request().unwrap();
+    app.answer_dialog(DialogAnswer::Press("Save".into()))
+        .unwrap();
+    wait_for_dialog(&mut app);
+    assert_eq!(
+        app.pending_dialog().unwrap().title.as_deref(),
+        Some("Leave this notebook?")
+    );
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+    assert!(!app.quit());
+    assert_eq!(app.window_ids().unwrap().len(), 2);
+    assert_ne!(Document::open(&path).unwrap().cells[0].kind, Kind::Code);
+    app.quit_request().unwrap();
+    app.answer_dialog(DialogAnswer::Press("Discard and close".into()))
+        .unwrap();
+    assert!(app.quit());
+}

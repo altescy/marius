@@ -349,7 +349,7 @@ impl Session {
         }
     }
 
-    async fn try_save(self, save_as: bool) -> anyhow::Result<()> {
+    async fn try_save(self, save_as: bool) -> anyhow::Result<bool> {
         let old = self.file.path.get_untracked();
         let (path, create_only) = if let Some(path) = old.as_ref().filter(|_| !save_as) {
             (path.clone(), false)
@@ -365,7 +365,7 @@ impl Session {
                 .await
                 .map_err(anyhow::Error::msg)?
             else {
-                return Ok(());
+                return Ok(false);
             };
             let implicit = path.extension().is_none();
             if implicit {
@@ -404,6 +404,6 @@ impl Session {
                 self.refresh_tools();
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

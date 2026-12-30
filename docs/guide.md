@@ -16,7 +16,10 @@ open brings its window forward and preserves your edits.
 Each notebook has its own kernel and editing history. **Save** applies to
 the active notebook. Close a window to end just that notebook's session.
 When you quit Marius, you can cancel at any unsaved or running notebook
-and keep all the windows and kernels open.
+and keep all the windows and kernels open. Choose **Save** to write your
+changes before closing. Canceling the file picker or encountering a save
+error leaves the notebook open. If you cancel a later prompt, earlier
+saves remain on disk.
 
 The dot before the filename means the notebook has unsaved changes.
 Undoing edits back to the saved contents removes the dot. Changes to
