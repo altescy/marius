@@ -405,7 +405,11 @@ impl Session {
 
     pub fn source_changed(self, row: Row) {
         self.document_changed(Some(row));
-        self.invalidate_diagnostics(row);
+        match row.cell.with_untracked(|cell| cell.kind) {
+            Kind::Code => self.invalidate_diagnostics(row),
+            Kind::Markdown => self.outline.markdown_changed(),
+            Kind::Raw => {}
+        }
     }
 
     pub fn invalidate_diagnostics(self, row: Row) {

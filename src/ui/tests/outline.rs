@@ -219,3 +219,49 @@ fn large_markdown_preview_and_outline_follow_the_current_revision() {
     .unwrap();
     assert!(!app.shows("Before"));
 }
+
+#[test]
+#[ignore = "measures typing with a pinned outline"]
+fn outline_typing_analysis_timings() {
+    use std::time::Instant;
+    for size in [100, 1000, 5000] {
+        let mut doc = Document::blank();
+        // Exclude completion and diagnostics from the UI measurement.
+        std::sync::Arc::make_mut(&mut doc.fields).insert(
+            "metadata".into(),
+            json!({"kernelspec":{"name":"test","language":"julia"}}),
+        );
+        doc.cells.extend((2..=size).map(|n| {
+            if n % 5 == 0 {
+                Cell::new(CellId(n), format!("## Section {n}"), Kind::Markdown)
+            } else {
+                Cell::new(CellId(n), format!("x{n} = {n}"), Kind::Code)
+            }
+        }));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("typing.ipynb");
+        doc.save(path.clone()).unwrap();
+        let mut app = launch(crate::root());
+        app.on_open_dialog(vec![path]).unwrap();
+        app.press_key("mod+o").unwrap();
+        app.wait_for("text:typing.ipynb").unwrap();
+        app.press("id:contents").unwrap();
+        app.wait_for("id:heading-0").unwrap();
+        app.press("id:contents-pin").unwrap();
+        app.wait_for("id:contents-sidebar").unwrap();
+        app.press("id:source-1").unwrap();
+        app.wait_for("id:editor").unwrap();
+        app.press_key("x").unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..60 {
+            let start = Instant::now();
+            app.press_key("x").unwrap();
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "{size} cells with outline: median {:?}, p95 {:?}",
+            samples[30], samples[56]
+        );
+    }
+}

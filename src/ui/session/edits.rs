@@ -140,8 +140,14 @@ impl Session {
                         std::mem::swap(&mut output_source, &mut cell.output_source);
                     }
                 });
-                if kind.is_some() {
-                    self.invalidate_diagnostics(row);
+                if let Some(previous) = kind {
+                    let current = cell.with_untracked(|c| c.kind);
+                    if [previous, current].contains(&Kind::Code) {
+                        self.invalidate_diagnostics(row);
+                    }
+                    if [previous, current].contains(&Kind::Markdown) {
+                        self.outline.markdown_changed();
+                    }
                 }
                 Edit::State {
                     cell,

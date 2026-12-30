@@ -46,6 +46,7 @@ fn headings(cell: CellId, revision: u64, doc: &nsh_base::text_view::Document) ->
 pub(super) struct Outline {
     pub open: Signal<bool>,
     pinned: Signal<bool>,
+    revision: Signal<u64>,
     items: Signal<Vec<Heading>>,
     cursor: Signal<Option<usize>>,
     chosen: Signal<Option<(CellId, usize)>>,
@@ -59,6 +60,7 @@ impl Outline {
         Self {
             open: signal(false),
             pinned: signal(false),
+            revision: signal(0),
             items: signal(vec![]),
             cursor: signal(None),
             chosen: signal(None),
@@ -66,6 +68,10 @@ impl Outline {
             reading: signal(None),
             at_end: signal(false),
         }
+    }
+
+    pub fn markdown_changed(self) {
+        self.revision.update(|v| *v += 1);
     }
 
     pub fn floating(self) -> bool {
@@ -140,29 +146,27 @@ impl Session {
 
     pub fn watch_outline(self) {
         let outline = self.outline;
-        let sources = computed(move || {
-            if !outline.open.get() {
-                return None;
-            }
-            Some(self.rows.with(|rows| {
-                rows.values()
-                    .filter_map(|row| {
-                        row.cell.with(|cell| {
-                            (cell.kind == Kind::Markdown)
-                                .then(|| (row.id, cell.source_revision(), cell.shared_source()))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            }))
-        });
-        // Reuse unchanged cells across moves and edits. Only parse offscreen
-        // content on demand, outside the UI thread.
         let cache = stored(HashMap::<(CellId, u64), Arc<Vec<Heading>>>::new());
         let generation = stored(0_u64);
         effect(move || {
             let version = generation.get() + 1;
             generation.replace(version);
-            let Some(sources) = sources.get() else { return };
+            if !outline.open.get() {
+                return;
+            }
+            // Track structure and Markdown changes only. Code edits and
+            // streaming outputs should never rescan the entire notebook.
+            outline.revision.get();
+            let sources = self.rows.with(|rows| {
+                rows.values()
+                    .filter_map(|row| {
+                        row.cell.with_untracked(|cell| {
+                            (cell.kind == Kind::Markdown)
+                                .then(|| (row.id, cell.source_revision(), cell.shared_source()))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
             let mut parsed = cache.get();
             let markdown = self.markdown.get();
             spawn(async move {
