@@ -1,4 +1,5 @@
 mod media;
+mod plotly;
 
 use super::{TablePreview, table::TableDisplay};
 pub use media::{Audio, AudioFormat, Video, VideoFormat};
@@ -12,6 +13,8 @@ pub const PLOTLY_MIME: &str = "application/vnd.plotly.v1+json";
 pub enum Presentation {
     Widget(String),
     Plotly(Option<DisplayCandidates>),
+    /// Figures read from HTML, with the rest of the output when it adds content.
+    PlotlyHtml(Vec<Output>, Option<Box<Presentation>>),
     Table(TablePreview),
     TableViewer(DisplayCandidates),
     Preview(DisplayCandidates),
@@ -116,6 +119,10 @@ impl DisplayCandidates {
         })
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.remaining.as_slice().is_empty()
+    }
+
     pub fn has_non_html(&self) -> bool {
         self.remaining
             .as_slice()
@@ -169,6 +176,32 @@ impl Output {
             let candidates = self.display_candidates();
             return Presentation::Plotly(candidates.has_non_html().then_some(candidates));
         }
+        let figures = plotly::figures(&data["text/html"]);
+        if !figures.is_empty() {
+            let rest = self.static_presentation();
+            let shown = !matches!(rest, Presentation::Preview(_)) || self.adds_to_html_chart();
+            return Presentation::PlotlyHtml(figures, shown.then(|| Box::new(rest)));
+        }
+        self.static_presentation()
+    }
+
+    /// Whether anything besides chart markup is worth showing next to a chart.
+    fn adds_to_html_chart(&self) -> bool {
+        let data = &self.0["data"];
+        self.display_candidates()
+            .remaining
+            .as_slice()
+            .iter()
+            .any(|candidate| match candidate {
+                Candidate::Html => rich_source(&data["text/html"]).is_some_and(|s| has_text(&s)),
+                // IPython describes the wrapper object instead of the chart.
+                Candidate::Text => text_fallback(data, PREVIEW_BYTES)
+                    .is_some_and(|s| s.trim() != "<IPython.core.display.HTML object>"),
+                _ => true,
+            })
+    }
+
+    fn static_presentation(&self) -> Presentation {
         if self.needs_table_check()
             && let Some(table) = self.table_display()
         {
@@ -285,6 +318,21 @@ fn rich_source(value: &Value) -> Option<String> {
     bounded_multiline(value, PREVIEW_BYTES).filter(|s| !s.trim().is_empty())
 }
 
+fn has_text(html: &str) -> bool {
+    let fragment = scraper::Html::parse_fragment(html);
+    fragment.root_element().descendants().any(|node| {
+        node.value()
+            .as_text()
+            .is_some_and(|text| !text.trim().is_empty())
+            && !node.ancestors().any(|parent| {
+                parent
+                    .value()
+                    .as_element()
+                    .is_some_and(|e| matches!(e.name(), "script" | "style" | "template" | "title"))
+            })
+    })
+}
+
 fn bounded_multiline(value: &Value, limit: usize) -> Option<String> {
     match value {
         Value::String(s) if s.len() <= limit => {}
@@ -364,6 +412,36 @@ mod tests {
         assert!(matches!(present(&data), Presentation::Plotly(Some(_))));
         data["application/vnd.jupyter.widget-view+json"] = json!({"model_id":"slider"});
         assert!(matches!(present(&data), Presentation::Widget(id) if id == "slider"));
+    }
+
+    #[test]
+    fn html_charts_keep_only_useful_static_content() {
+        let chart = "<div><script>Plotly.newPlot('a',[],{})</script></div>";
+        let rest = |data: Value| match Output::new(json!({"data":data})).presentation() {
+            Presentation::PlotlyHtml(figures, rest) => {
+                assert_eq!(figures.len(), 1);
+                rest.map(|rest| *rest)
+            }
+            _ => panic!("missing chart"),
+        };
+        let label = "<IPython.core.display.HTML object>";
+        assert!(rest(json!({"text/html":chart})).is_none());
+        assert!(rest(json!({"text/html":chart,"text/plain":label})).is_none());
+        assert!(matches!(
+            rest(json!({"text/html":chart,"text/plain":"summary"})),
+            Some(Presentation::Preview(_))
+        ));
+        assert!(matches!(
+            rest(json!({"text/html":format!("<h2>Sales</h2>{chart}"),"text/plain":label})),
+            Some(Presentation::Preview(_))
+        ));
+        let table = "<table class='dataframe'><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table>";
+        assert!(matches!(
+            rest(json!({"text/html":format!("{table}{chart}")})),
+            Some(Presentation::Table(_))
+        ));
+        let output = Output::new(json!({"data":{"text/html":chart,(PLOTLY_MIME):{"data":[]}}}));
+        assert!(matches!(output.presentation(), Presentation::Plotly(None)));
     }
 
     #[test]

@@ -415,7 +415,10 @@ project.
   flattening first, for example with `display(df.reset_index())` for a row
   index. Large HTML tables may open only in the separate viewer.
 - Choose **Open interactive Plotly chart** for charts saved with Plotly
-  data. HTML-only charts are unsupported. Interactive charts require
+  data or as HTML from `fig.to_html()` (up to 32 MiB). Marius reads only
+  the figure from the HTML and draws it with its bundled Plotly. Scripts
+  added with `post_script` do not run, and charts built by handwritten
+  JavaScript are unsupported. Interactive charts require
   WebKitGTK 6.0 on Linux or WebView2 on Windows.
 - For live Python controls, install `ipywidgets` and run the widget cell.
   Run it again after reopening the notebook or restarting the kernel.
@@ -430,4 +433,5 @@ release a slider or leave an input to send its value to the kernel.
 Tabs, accordions, stacks and boxes can
 group controls. Grid boxes use wrapping rows. HTML and HTMLMath display
 plain text without scripts, styling or math typesetting. Custom JavaScript
-widgets are unsupported.
+widgets are unsupported. Marius shows the reason in place of a widget it
+cannot display, along with any static alternative from the kernel.

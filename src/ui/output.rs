@@ -202,6 +202,24 @@ fn mount(
                 .child(candidates.map(preview::render))
                 .into_element()
         }
+        Presentation::PlotlyHtml(figures, rest) => {
+            let count = figures.len();
+            view()
+                .gap(px(4.0))
+                .children(figures.into_iter().enumerate().map(|(i, plot)| {
+                    let label = match count {
+                        1 => "Open interactive Plotly chart ↗".to_owned(),
+                        _ => format!("Open interactive Plotly chart {} ↗", i + 1),
+                    };
+                    view().flex_row().child(button(
+                        "view-plot",
+                        SharedString::from(label),
+                        move || super::plot::open(plot.clone()),
+                    ))
+                }))
+                .child(rest.map(|rest| mount(session, row, index, output, *rest)))
+                .into_element()
+        }
         Presentation::Preview(candidates) => preview::render(candidates),
     }
 }

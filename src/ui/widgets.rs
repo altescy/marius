@@ -119,6 +119,46 @@ fn html_text(value: &str) -> String {
     result
 }
 
+/// Explain why a widget has no native view. Names come from the kernel, so
+/// keep them short and on one line.
+fn unavailable(model: &Value) -> String {
+    let short = |name: &str| {
+        name.chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect::<String>()
+    };
+    let Some(name) = model["_model_name"].as_str() else {
+        return "This widget is not connected to a kernel. Run the cell to display it.".into();
+    };
+    if matches!(
+        name,
+        "TabModel"
+            | "AccordionModel"
+            | "StackModel"
+            | "HBoxModel"
+            | "VBoxModel"
+            | "BoxModel"
+            | "GridBoxModel"
+    ) {
+        return "This widget layout is too large or deeply nested to display.".into();
+    }
+    let module = model["_model_module"].as_str().unwrap_or_default();
+    if module.is_empty() || module.starts_with("@jupyter-widgets/") {
+        let name = name.strip_suffix("Model").unwrap_or(name);
+        return format!("Marius does not support the {} widget.", short(name));
+    }
+    // anywidget shares one model name, so prefer the Python class.
+    let source = model["_anywidget_id"]
+        .as_str()
+        .and_then(|id| id.rsplit('.').next())
+        .unwrap_or(module);
+    format!(
+        "Marius does not run custom JavaScript widgets ({}).",
+        short(source)
+    )
+}
+
 fn percentage(state: &Value) -> f32 {
     let min = state["min"].as_f64().unwrap_or(0.0);
     let max = state["max"].as_f64().unwrap_or(100.0);
@@ -309,11 +349,21 @@ fn control(s: Session, id: String, output: Option<Output>, depth: u8, budget: us
                 )
                 .into_element()
         }
-        _ => output.as_ref().map(fallback).unwrap_or_else(|| {
-            text("Unsupported widget")
-                .text_color(theme::TEXT_SECONDARY)
+        _ => {
+            let alternative = output
+                .as_ref()
+                .filter(|output| !output.display_candidates().is_empty())
+                .map(fallback);
+            view()
+                .gap(px(4.0))
+                .child(
+                    text(state.with(|v| unavailable(v)))
+                        .test_id("widget-unavailable")
+                        .text_color(theme::TEXT_SECONDARY),
+                )
+                .child(alternative)
                 .into_element()
-        }),
+        }
     })
     .into_element()
 }
