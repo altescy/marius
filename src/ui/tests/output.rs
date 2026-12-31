@@ -419,6 +419,29 @@ fn html_charts_open_without_placeholder_text() {
     assert!(!app.shows(label));
 }
 
+#[test]
+fn html_with_many_charts_limits_buttons_and_says_so() {
+    let html = format!(
+        "<script>{}</script>",
+        "Plotly.newPlot('a',[],{});".repeat(10_000)
+    );
+    let (app, _tmp) = open_media(json!({"text/html":html}), "id:plots-truncated");
+    assert_eq!(app.screen().count("id:view-plot").unwrap(), 24);
+    assert!(app.shows("Only the first 24 charts in this output are available."));
+}
+
+#[test]
+fn large_scripts_do_not_hide_static_html_and_copies_keep_them() {
+    let html = format!("<h2>Sales</h2><script>{}</script>", "x".repeat(100_000));
+    let (mut app, _tmp) = open_media(json!({"text/html":html}), "text:Sales");
+    app.hover("id:copy-output").unwrap();
+    app.press("id:copy-output").unwrap();
+    app.wait_until("complete HTML copied", Duration::from_secs(2), |screen| {
+        screen.clipboard() == Some(html.as_str())
+    })
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "requires MARIUS_TEST_PYTHON with ipykernel and plotly"]
@@ -428,8 +451,8 @@ fn plotly_html_exports_open_as_charts() {
         r#"import plotly.graph_objects as go
 from IPython.display import HTML, display
 figure = go.Figure(go.Scatter(y=[1, 2]), frames=[go.Frame(data=[go.Scatter(y=[3, 4])])])
-display(HTML(figure.to_html()))
-HTML(figure.to_html(include_plotlyjs="cdn", full_html=False))"#,
+display(HTML("<h2>Sales</h2>" + figure.to_html(full_html=False)))
+HTML(figure.to_html(include_plotlyjs="cdn", post_script='// Plotly.newPlot("example", [], {})'))"#,
     );
     let (mut app, _tmp) = open_python_notebook(doc);
     app.press("id:run").unwrap();
@@ -442,5 +465,6 @@ HTML(figure.to_html(include_plotlyjs="cdn", full_html=False))"#,
             == 2
     })
     .unwrap();
+    app.wait_for("text:Sales").unwrap();
     assert!(!app.shows("<IPython.core.display.HTML object>"));
 }

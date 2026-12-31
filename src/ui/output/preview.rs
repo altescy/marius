@@ -102,7 +102,7 @@ impl Preview {
                 Display::Video(video) => video::prepare(video),
                 Display::Latex(source) => return Self::Document(Document::latex(source)),
                 Display::Markdown(source) => return Self::Document(Document::markdown(source)),
-                Display::Html(source) => match Document::html(source) {
+                Display::Html(source) => match Document::html(&source, candidates.output()) {
                     Some(doc) => return Self::Document(doc),
                     None => continue,
                 },
