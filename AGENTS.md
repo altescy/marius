@@ -18,9 +18,10 @@
 - For kernel, file-format or Python tooling changes, run the opt-in integration suite below. It starts loopback kernels and an authenticated Jupyter Server, runs ty and Ruff, and checks uv provisioning in a temporary directory. Package downloads may require network access. The full UI round trip uses a Unix virtual environment layout.
 - Verify interactive charts on a desktop with a working WebView. Headless tests can validate the data boundary but cannot exercise the platform renderer.
 - Build the local macOS application with `sh packaging/macos/build.sh`. Keep packaging inputs under `packaging/`.
+- Build the Linux or Windows archive with `bash packaging/portable/build.sh` and check it with `bash packaging/portable/test.sh <archive>`. CI does both on every pull request.
 - For Quick Look changes, run `sh packaging/macos/quicklook/test.sh` on macOS and [check the packaged preview](docs/build.md#quick-look) with a synthetic notebook.
 - CI builds and tests on Linux, macOS and Windows. It runs formatting and Clippy on macOS and the Python integration suite on Linux, excluding timing measurements and optional project checkers.
-- Follow the [release instructions](docs/build.md#release-on-macos) for stable version tags. The release workflow generates `Casks/marius.rb` on `main` from published assets. Edit `packaging/macos/update-cask.rb` to change the cask.
+- Follow the [release instructions](docs/build.md#release) for stable version tags. The release workflow generates `Casks/marius.rb` on `main` from published assets. Edit `packaging/macos/update-cask.rb` to change the cask.
 
 ## Integration tests
 

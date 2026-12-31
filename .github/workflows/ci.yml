@@ -67,3 +67,54 @@ jobs:
           uv pip install --python "$MARIUS_TEST_PYTHON" -r packaging/editor-tools.txt \
             ipykernel matplotlib nbformat pandas plotly ipywidgets tqdm jupyter-server
           cargo test --locked -- --ignored --test-threads=1 --skip analysis_timings --skip configured_checkers
+
+  package:
+    name: Package (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: linux-x86_64
+            archive: Marius-linux-x86_64.tar.gz
+          - os: windows-2025
+            artifact: windows-x86_64
+            archive: Marius-windows-x86_64.zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GTK 4
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev xvfb
+      - run: rustup toolchain install stable --profile minimal
+      # Release archives are built without caches.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.ref_type != 'tag'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: ${{ github.ref_type != 'tag' }}
+          cache-dependency-glob: packaging/editor-tools.txt
+      - name: Build archive
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            bash packaging/portable/build.sh "$GITHUB_REF_NAME"
+          else
+            bash packaging/portable/build.sh
+          fi
+      - name: Check extracted archive
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: bash packaging/portable/test.sh "target/$ARCHIVE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.archive }}
+          if-no-files-found: error
+          compression-level: 0
