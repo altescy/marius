@@ -13,7 +13,9 @@ uv pip install --no-config --only-binary :all: --no-deps --target target/editor-
 
 The macOS packaging script runs this step automatically and bundles both
 tools. For a standalone binary, put the two executables in an `editor-tools`
-folder next to the application executable.
+folder next to the application executable. Without a complete bundle,
+Marius can [find external tools](guide.md#python-editing-tools) and asks for approval
+before running them. Stage the pinned tools for integration tests.
 
 On Windows, development builds also look in `target/editor-tools/Scripts`
 and `target/editor-tools/bin`. For a standalone build, place

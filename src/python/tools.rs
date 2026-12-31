@@ -18,18 +18,30 @@ pub struct Tools {
 }
 
 impl Tools {
-    fn from_dir(dir: &Path, python: Option<PathBuf>) -> Self {
+    fn from_paths(ty: PathBuf, ruff: PathBuf, python: Option<PathBuf>) -> Self {
         Self {
             bundled: false,
             fingerprint: None,
             python,
-            ty: dir.join(executable("ty")),
-            ruff: dir.join(executable("ruff")),
+            ty,
+            ruff,
             project: None,
             pyright: None,
             mypy: None,
             pylint: None,
         }
+    }
+
+    fn from_dir(dir: &Path, python: Option<PathBuf>) -> Self {
+        Self::from_paths(
+            dir.join(executable("ty")),
+            dir.join(executable("ruff")),
+            python,
+        )
+    }
+
+    fn external(python: Option<PathBuf>, dirs: &[PathBuf]) -> anyhow::Result<Self> {
+        Self::from_paths(locate(dirs, "ty")?, locate(dirs, "ruff")?, python).bind_consent()
     }
 
     pub fn new(python: &Path) -> Self {
@@ -45,8 +57,8 @@ impl Tools {
     pub fn validate(&self) -> anyhow::Result<()> {
         for path in [&self.ty, &self.ruff] {
             anyhow::ensure!(
-                path.is_file(),
-                "Missing {}. Install Marius editor tools or select a Python environment with ty and Ruff.",
+                is_executable(path),
+                "Missing or non-executable {}. Install Marius editor tools or select a Python environment with ty and Ruff.",
                 path.display()
             );
         }
@@ -179,6 +191,75 @@ impl Tools {
     }
 }
 
+// Desktop launchers may omit the shell's package-manager directories.
+pub(super) fn system_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    dirs.extend(fallback_dirs());
+    dirs
+}
+
+fn fallback_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        dirs.push(home.join(".local/bin"));
+        #[cfg(target_os = "macos")]
+        dirs.push(home.join(".volta/bin"));
+    }
+    #[cfg(target_os = "linux")]
+    dirs.push("/home/linuxbrew/.linuxbrew/bin".into());
+    #[cfg(target_os = "macos")]
+    dirs.push("/opt/homebrew/bin".into());
+    #[cfg(unix)]
+    dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]);
+    dirs
+}
+
+fn search_dirs(
+    python: Option<&Path>,
+    project: Option<&Path>,
+    system: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(bin) = python.and_then(Path::parent) {
+        dirs.push(bin.to_owned());
+        #[cfg(windows)]
+        dirs.push(bin.join("Scripts"));
+    }
+    if let Some(root) = project {
+        dirs.push(root.join("node_modules/.bin"));
+    }
+    dirs.extend(system);
+    dirs
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
+pub(super) fn locate(dirs: &[PathBuf], name: &str) -> anyhow::Result<PathBuf> {
+    dirs.iter()
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| candidates(dir, name, cfg!(windows)))
+        .find(|path| is_executable(path))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Cannot find {name}. Install it in the selected environment or add it to PATH."
+            )
+        })
+}
+
 // npm installs a .cmd shim in node_modules/.bin and in the global bin
 // directory on Windows. Pass only the fixed --stdio argument to that shim.
 fn candidates(dir: &Path, name: &str, windows: bool) -> impl Iterator<Item = PathBuf> {
@@ -260,7 +341,10 @@ impl Discovery {
     pub fn resolve(&self, preference: ToolPreference, saved: bool) -> (Option<Tools>, bool) {
         match preference {
             ToolPreference::Off => (None, false),
-            ToolPreference::Default => (self.bundled.clone(), false),
+            ToolPreference::Default => (
+                self.bundled.clone(),
+                self.bundled.is_none() && self.local.is_ok(),
+            ),
             ToolPreference::Project | ToolPreference::Auto => {
                 if let Some((_, Ok(tools))) = &self.project {
                     if self.automatic {
@@ -278,25 +362,27 @@ impl Discovery {
 
     pub fn scan(directory: &Path, python: Option<PathBuf>) -> Self {
         let approvals = dirs::config_dir().map(|dir| dir.join("Marius/project-tool-approvals"));
-        Self::scan_with(directory, python, approvals.as_deref())
+        Self::scan_with(
+            directory,
+            Tools::bundled(python.clone()),
+            python,
+            approvals.as_deref(),
+        )
     }
 
-    fn scan_with(directory: &Path, python: Option<PathBuf>, approvals: Option<&Path>) -> Self {
-        let bundled = Tools::bundled(python.clone());
-        let local = bundled
-            .clone()
-            .or_else(|| python.as_deref().map(Tools::new))
-            .ok_or_else(|| {
-                String::from(
-                    "Install Marius editor tools or choose a Python environment with ty and Ruff.",
-                )
-            })
-            .and_then(|tools| {
-                tools
-                    .validate()
-                    .and_then(|_| tools.bind_consent())
-                    .map_err(|e| e.to_string())
-            });
+    fn scan_with(
+        directory: &Path,
+        bundled: Option<Tools>,
+        python: Option<PathBuf>,
+        approvals: Option<&Path>,
+    ) -> Self {
+        let local = match &bundled {
+            Some(tools) => Ok(tools.clone()),
+            None => {
+                let dirs = search_dirs(python.as_deref(), None, system_dirs());
+                Tools::external(python, &dirs).map_err(|e| e.to_string())
+            }
+        };
         let detected = Project::find(directory);
         let mut setup_error = detected.as_ref().err().cloned();
         let project = detected.ok().flatten().map(|p| {
@@ -314,8 +400,8 @@ impl Discovery {
         let mut approval = None;
         let mut automatic = false;
         if let Some((_, Ok(tools))) = &project {
-            if tools.pyright.is_none() && tools.mypy.is_none() && tools.pylint.is_none() {
-                automatic = bundled.is_some();
+            if tools.uses_bundled_checkers() {
+                automatic = true;
             } else if let Some(dir) = approvals {
                 approval = Approval::new(dir, tools);
                 automatic = approval.as_ref().is_some_and(Approval::allowed);
@@ -391,42 +477,18 @@ impl Project {
     }
 
     pub fn configure(&self, mut tools: Tools) -> anyhow::Result<Tools> {
-        let mut dirs = vec![];
-        if let Some(bin) = tools.python.as_deref().and_then(Path::parent) {
-            dirs.push(bin.to_owned());
-            if cfg!(windows) {
-                dirs.push(bin.join("Scripts"));
-            }
-        }
-        dirs.push(self.directory.join("node_modules/.bin"));
-        dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(home) = dirs::home_dir() {
-                dirs.push(home.join(".local/bin"));
-                dirs.push(home.join(".volta/bin"));
-            }
-            dirs.extend([
-                PathBuf::from("/opt/homebrew/bin"),
-                PathBuf::from("/usr/local/bin"),
-            ]);
-        }
-        let locate = |name: &str| {
-            dirs.iter()
-                .filter(|d| d.is_absolute())
-                .flat_map(|dir| candidates(dir, name, cfg!(windows)))
-                .find(|path|path.is_file())
-                .ok_or_else(|| anyhow::anyhow!(
-                    "Cannot find {name}. Install it in the selected environment or add it to PATH."
-                ))
-        };
+        let dirs = search_dirs(
+            tools.python.as_deref(),
+            Some(&self.directory),
+            system_dirs(),
+        );
         if self.names.contains(&"Pyright") {
-            tools.pyright = Some(locate("pyright-langserver")?);
+            tools.pyright = Some(locate(&dirs, "pyright-langserver")?);
         } else if self.names.contains(&"mypy") {
-            tools.mypy = Some(locate("mypy")?);
+            tools.mypy = Some(locate(&dirs, "mypy")?);
         }
         if self.names.contains(&"Pylint") {
-            tools.pylint = Some(locate("pylint")?);
+            tools.pylint = Some(locate(&dirs, "pylint")?);
         }
         tools.project = Some(self.directory.clone());
         tools.bind_consent()
@@ -436,6 +498,145 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn program(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(executable(name));
+        fs::write(&path, "prior").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linuxbrew_is_a_fallback_even_without_a_shell_path() {
+        let dirs = fallback_dirs();
+        assert!(dirs.ends_with(&[
+            "/home/linuxbrew/.linuxbrew/bin".into(),
+            "/usr/local/bin".into(),
+            "/usr/bin".into(),
+        ]));
+    }
+
+    #[test]
+    fn path_tools_work_without_an_interpreter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ty = program(tmp.path(), "ty");
+        let ruff = program(tmp.path(), "ruff");
+        let tools = Tools::external(None, &[tmp.path().into()]).unwrap();
+        assert_eq!(tools.ty, ty);
+        assert_eq!(tools.ruff, ruff);
+        assert!(tools.fingerprint.is_some());
+    }
+
+    #[tokio::test]
+    async fn external_tools_resolve_independently_and_recheck_both_programs() {
+        let env = tempfile::tempdir().unwrap();
+        let system = tempfile::tempdir().unwrap();
+        let python = program(env.path(), "python");
+        let ty = program(env.path(), "ty");
+        program(system.path(), "ty");
+        let dirs = search_dirs(Some(&python), None, vec![system.path().to_owned()]);
+        assert!(Tools::external(Some(python.clone()), &dirs).is_err());
+        #[cfg(unix)]
+        fs::write(env.path().join("ruff"), "not executable").unwrap();
+        let ruff = program(system.path(), "ruff");
+        let tools = Tools::external(Some(python), &dirs).unwrap();
+        assert_eq!(tools.ty, ty);
+        assert_eq!(tools.ruff, ruff);
+        assert!(!tools.uses_bundled_checkers());
+        for path in [ty, ruff] {
+            tools.verify().await.unwrap();
+            fs::write(&path, "other").unwrap();
+            assert!(tools.verify().await.unwrap_err().is::<ConsentChanged>());
+            fs::write(path, "prior").unwrap();
+        }
+    }
+
+    #[test]
+    fn only_bundled_defaults_are_automatic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        let python = program(root, "python");
+        program(root, "ty");
+        program(root, "ruff");
+        let external = Discovery::scan_with(root, None, Some(python.clone()), None);
+        assert!(external.local.as_ref().unwrap().fingerprint.is_some());
+        let mut bundled = Tools::from_dir(&root.join("sidecars"), Some(python.clone()));
+        bundled.bundled = true;
+        let default = Discovery::scan_with(root, Some(bundled.clone()), Some(python), None);
+        assert_eq!(default.local.as_ref().unwrap(), &bundled);
+        assert_eq!(external.resolve(ToolPreference::Auto, true), (None, false));
+        for preference in [ToolPreference::Auto, ToolPreference::Default] {
+            assert_eq!(
+                default.resolve(preference, true),
+                (Some(bundled.clone()), false)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_external_defaults_prompt_again_after_refresh_or_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        let python = program(root, "python");
+        program(root, "ty");
+        let ruff = program(root, "ruff");
+        let scan = || Discovery::scan_with(root, None, Some(python.clone()), None);
+        let approved = scan().local.unwrap();
+        for saved in [false, true] {
+            assert_eq!(scan().resolve(ToolPreference::Default, saved), (None, true));
+        }
+        fs::write(ruff, "upgrade").unwrap();
+        assert!(approved.verify().await.unwrap_err().is::<ConsentChanged>());
+        let mut refreshed = scan();
+        assert_ne!(refreshed.local.as_ref().unwrap(), &approved);
+        assert_eq!(
+            refreshed.resolve(ToolPreference::Default, true),
+            (None, true)
+        );
+        refreshed.local = Err("Missing Ruff".into());
+        assert_eq!(
+            refreshed.resolve(ToolPreference::Default, true),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn external_ruff_project_remembers_and_revalidates_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let approvals = root.join("approvals");
+        let python = program(root, "python");
+        program(root, "ty");
+        let ruff = program(root, "ruff");
+        let config = root.join("ruff.toml");
+        fs::write(&config, "").unwrap();
+        let scan = || Discovery::scan_with(root, None, Some(python.clone()), Some(&approvals));
+        let initial = scan();
+        assert_eq!(initial.resolve(ToolPreference::Auto, true), (None, true));
+        let approval = initial.approval.unwrap();
+        approval.remember().unwrap();
+        let reopened = scan();
+        let (tools, ask) = reopened.resolve(ToolPreference::Auto, true);
+        assert!(!ask);
+        assert!(tools.unwrap().is_project());
+        assert_eq!(
+            reopened.resolve(ToolPreference::Default, true),
+            (None, true)
+        );
+        fs::write(&config, "line-length = 100").unwrap();
+        assert_eq!(scan().resolve(ToolPreference::Auto, true), (None, true));
+        fs::write(config, "").unwrap();
+        fs::write(ruff, "upgrade").unwrap();
+        assert_eq!(scan().resolve(ToolPreference::Auto, true), (None, true));
+    }
+
     #[test]
     fn windows_accepts_npm_pyright_shim_after_native_launcher() {
         let bin = Path::new("node_modules/.bin");
@@ -457,7 +658,7 @@ mod tests {
         let root = dir.path();
         let python = root.join(executable("python"));
         for name in ["ty", "ruff", "python", "pylint", "mypy"] {
-            fs::write(root.join(executable(name)), "prior").unwrap();
+            program(root, name);
         }
         let config = root.join("mypy.ini");
         fs::write(&config, "[mypy]").unwrap();
@@ -540,11 +741,16 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&nested).unwrap();
         for name in ["python", "ty", "ruff", "pyright-langserver"] {
-            fs::write(bin.join(executable(name)), "").unwrap();
+            program(&bin, name);
         }
         fs::write(project.join("pyrightconfig.json"), "{}").unwrap();
         let scan = |path: &Path| {
-            Discovery::scan_with(path, Some(bin.join(executable("python"))), Some(&approvals))
+            Discovery::scan_with(
+                path,
+                None,
+                Some(bin.join(executable("python"))),
+                Some(&approvals),
+            )
         };
         let initial = scan(&project);
         assert!(!initial.automatic);
@@ -554,7 +760,7 @@ mod tests {
         assert_eq!(subsequent.resolve(ToolPreference::Off, true), (None, false));
         assert_eq!(
             subsequent.resolve(ToolPreference::Default, true),
-            (subsequent.bundled.clone(), false)
+            (None, true)
         );
         assert!(
             subsequent
@@ -563,10 +769,7 @@ mod tests {
                 .unwrap()
                 .is_project()
         );
-        assert_eq!(
-            initial.resolve(ToolPreference::Default, true),
-            (initial.bundled.clone(), false)
-        );
+        assert_eq!(initial.resolve(ToolPreference::Default, true), (None, true));
         assert!(initial.resolve(ToolPreference::Project, true).1);
         fs::write(nested.join("pyrightconfig.json"), "{}").unwrap();
         assert!(!scan(&nested).automatic);

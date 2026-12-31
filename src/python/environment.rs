@@ -1,7 +1,7 @@
-use super::executable;
+use super::tools::{locate, system_dirs};
 use anyhow::{Context, Result, bail};
 use std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -16,19 +16,7 @@ pub const PACKAGES: &[&str] = &[
 ];
 
 fn uv() -> Result<PathBuf> {
-    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
-    if let Some(home) = dirs::home_dir() {
-        dirs.push(home.join(".local/bin"));
-    }
-    #[cfg(unix)]
-    dirs.extend([
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ]);
-    dirs.into_iter()
-        .map(|dir| dir.join(executable("uv")))
-        .find(|p| p.is_absolute() && p.is_file())
-        .context("Install uv or add it to PATH, then reopen Marius.")
+    locate(&system_dirs(), "uv").context("Install uv or add it to PATH, then reopen Marius.")
 }
 
 fn run(command: &mut Command) -> Result<()> {
@@ -98,7 +86,11 @@ mod tests {
         let python = super::create(dir.path()).unwrap();
         assert!(python.is_file());
         for tool in ["ty", "ruff"] {
-            assert!(!python.with_file_name(super::executable(tool)).exists());
+            assert!(
+                !python
+                    .with_file_name(crate::python::executable(tool))
+                    .exists()
+            );
         }
         let tools = Tools::bundled(Some(python.clone())).unwrap();
         let source = Source(vec![(

@@ -123,12 +123,14 @@ impl Session {
                         return;
                     }
                 };
-                let (tools, ask) = discovery.resolve(assist.preference.get_untracked(), saved);
+                let preference = assist.preference.get_untracked();
+                let (tools, ask) = discovery.resolve(preference, saved);
                 assist.setup_error.set(discovery.setup_error.clone());
                 assist.set(tools);
                 assist.discovery.set(Some(discovery));
                 if ask {
-                    self.confirm_tools(true).await;
+                    self.confirm_tools(preference != ToolPreference::Default)
+                        .await;
                 }
             })
         });
@@ -199,6 +201,12 @@ impl Session {
             self.assist.preference.set(ToolPreference::Off);
             self.assist.set(None);
         }));
+        if let Some(tools) = assist.tools.get_untracked() {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("Show tool paths…").on_select(move || {
+                message(format!("{}\n\n{}", tools.label(), tools.programs()));
+            }));
+        }
         if discovery.is_some_and(|d| d.automatic && d.approval.is_some()) {
             items.push(MenuItem::separator());
             items.push(
