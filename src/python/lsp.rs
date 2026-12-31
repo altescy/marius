@@ -213,20 +213,9 @@ impl Connection {
             capabilities["workspace"] = json!({"configuration":true});
             let mut cmd = tools.command(path);
             cmd.arg("--stdio");
-            // Finder starts GUI apps without the shell's Homebrew or Volta PATH.
-            #[cfg(target_os = "macos")]
-            {
-                let mut dirs = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                    .collect::<Vec<_>>();
-                dirs.extend([
-                    std::path::PathBuf::from("/opt/homebrew/bin"),
-                    "/usr/local/bin".into(),
-                ]);
-                if let Some(home) = dirs::home_dir() {
-                    dirs.push(home.join(".volta/bin"));
-                }
-                cmd.env("PATH", std::env::join_paths(dirs)?);
-            }
+            // npm launchers also need to find Node outside the desktop PATH.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            cmd.env("PATH", std::env::join_paths(super::tools::system_dirs())?);
             cmd
         } else {
             capabilities["textDocument"]["diagnostic"] = json!({});

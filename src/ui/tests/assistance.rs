@@ -108,6 +108,14 @@ fn tools_default_on_formatting_is_undoable_and_completion_uses_prior_cells() {
     app.press_key("mod+o").unwrap();
     app.wait_for("text:Python · .venv").unwrap();
     app.wait_for("text:ty + Ruff").unwrap();
+    app.on_dialog(|dialog| {
+        let paths = dialog.message.as_deref().unwrap();
+        assert!(paths.contains("editor-tools/bin/ty"));
+        assert!(paths.contains("editor-tools/bin/ruff"));
+        nsh_testing::DialogAnswer::Press("OK".into())
+    });
+    app.press("id:tools").unwrap();
+    app.choose_menu_item("Show tool paths…").unwrap();
     app.press_key("mod+shift+f").unwrap();
     app.wait_for("text:x = 1").unwrap();
     app.press_key("mod+z").unwrap();

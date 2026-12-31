@@ -199,6 +199,12 @@ impl Session {
             self.assist.preference.set(ToolPreference::Off);
             self.assist.set(None);
         }));
+        if let Some(tools) = assist.tools.get_untracked() {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new("Show tool paths…").on_select(move || {
+                message(format!("{}\n\n{}", tools.label(), tools.programs()));
+            }));
+        }
         if discovery.is_some_and(|d| d.automatic && d.approval.is_some()) {
             items.push(MenuItem::separator());
             items.push(

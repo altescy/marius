@@ -236,10 +236,19 @@ use **Save As…** to keep both versions.
 
 ## Python editing tools
 
-Marius enables **ty + Ruff** by default for Python notebooks. The bundled
+Marius enables bundled **ty + Ruff** by default for Python notebooks. These
 tools provide completions, type checking, linting and formatting without
 installing packages in the notebook's environment. Choose a local Python
 interpreter to resolve installed libraries. No running kernel is needed.
+
+If the bundled pair is missing, Marius searches for ty and Ruff independently.
+It checks the selected Python environment first, then absolute directories on
+`PATH`, then common installation directories. On Linux these are
+`~/.local/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/usr/local/bin` and
+`/usr/bin`, in that order. Both programs must be available. To enable them,
+click **Python tools off**, choose **Default · ty + Ruff** and review the
+paths before approving. Choose **Show tool paths…** to inspect active tools.
+
 Click the tool names in the status bar to switch between **Project** and
 **Default** settings or choose **Off** for this notebook. An explicit
 **Default** or **Off** selection survives kernel changes and **Save As…**
@@ -298,8 +307,8 @@ Configuration and plugins can execute code. Only enable tools you trust.
   computer for notebooks that share the same configuration directory, Python
   environment, tools and settings. A subdirectory with its own configuration
   is a separate project. Only approve projects whose plugins you trust.
-- **Cancel** keeps the bundled defaults. You can select **Project** from
-  the tools menu later.
+- **Cancel** keeps the bundled defaults or leaves tools off if no bundle
+  is available. You can select **Project** from the tools menu later.
 
 If a required tool is missing, Marius keeps the bundled defaults. Install
 it in the selected environment or put it on PATH and choose **Retry setup**.
