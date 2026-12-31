@@ -39,6 +39,42 @@ Once you've launched Marius, select an `.ipynb` file in Finder and press
 Quick Look never runs cells or loads external images. It limits previews
 to files up to 16 MiB and may shorten long cells or omit large images.
 
+## Install on Windows
+
+Starting with the first release after v0.2.0, download
+`Marius-windows-x86_64.zip` from the
+[releases page](https://github.com/altescy/marius/releases). Extract the
+whole archive and run `marius.exe`. Keep the `editor-tools` folder beside it.
+
+The executable is not signed, so Windows may show a SmartScreen warning on
+first launch. If you trust the download, choose **More info > Run anyway**.
+Interactive charts and web media use the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
+which is included with Windows 11.
+
+## Install on Linux
+
+The Linux build is for x86_64 and needs glibc 2.39 and GTK 4.14 or later,
+as in Ubuntu 24.04. Interactive charts and web media also need
+WebKitGTK 6.0. On Ubuntu, install both with
+
+```sh
+sudo apt install libgtk-4-1 libwebkitgtk-6.0-4
+```
+
+Starting with the first release after v0.2.0, download
+`Marius-linux-x86_64.tar.gz` from the
+[releases page](https://github.com/altescy/marius/releases), then extract
+and run it. Keep the `editor-tools` folder beside `marius`.
+
+```sh
+tar -xzf Marius-linux-x86_64.tar.gz
+./Marius-linux-x86_64/marius
+```
+
+To update on Windows or Linux, replace the extracted folder with the one
+from the new release.
+
 ## Get started
 
 1. Launch Marius or [run it from source](docs/build.md).
