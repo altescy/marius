@@ -1,9 +1,9 @@
 cask "marius" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "0.2.0"
-  sha256 arm:   "d3b77f4272e39bedafbffcecf7437a9154ebf405fd4c92e1e64a879b07704086",
-         intel: "abc336edd942d5b8c993b871de237a717d1898869f6cc0067bbd178e83e85715"
+  version "0.3.0"
+  sha256 arm:   "537bb560449b24e677ac0889c679e8b7b9e0d3c2e5bcec1ba3ea90ef08f761ec",
+         intel: "9b4f34925ca9fd02db5a6fb9572e38d0e52db5b1da0dd30e84ab13d355ceb4ae"
 
   url "https://github.com/altescy/marius/releases/download/v#{version}/Marius-#{arch}.zip"
   name "Marius"
