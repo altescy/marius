@@ -103,7 +103,8 @@ for _ in tqdm(range(10), desc='A & B', mininterval=0):
         "{labels:?}"
     );
     assert!(labels.iter().any(|s| s.contains("10/10")));
-    assert!(!app.shows("Unsupported widget"));
+    app.wait_for_gone("id:widget-unavailable", Duration::from_secs(3))
+        .unwrap();
 }
 
 #[cfg(unix)]
@@ -197,4 +198,53 @@ display(w.VBox([check,label,out]))"#,
         .unwrap();
     app.wait_for_within("text:Idle", Duration::from_secs(35))
         .unwrap();
+}
+
+#[component]
+fn UnavailableWidgets() -> impl IntoElement {
+    use marius::kernel::widget::Change;
+    desktop::window().id("main").content(|| {
+        let workspace = Workspace::new(crate::ui::files::Windows::new(), Document::blank());
+        let session = Session::new(workspace, workspace.take());
+        for (id, model) in [
+            ("figure", json!({"_model_name":"AnyModel","_model_module":"anywidget",
+                "_anywidget_id":"plotly.graph_objs._figurewidget.FigureWidget","_esm":"hidden()"})),
+            ("map", json!({"_model_name":"LeafletMapModel","_model_module":"jupyter-leaflet"})),
+            ("date", json!({"_model_name":"DatePickerModel","_model_module":"@jupyter-widgets/controls"})),
+        ] {
+            session.widgets.apply(Change::Open(id.into(), model));
+        }
+        let output = |data| Output::new(json!({"output_type":"display_data","data":data}));
+        let render = move |id: &str, data| {
+            crate::ui::widgets::render(session, id.into(), output(data))
+        };
+        let bare = json!({"application/vnd.jupyter.widget-view+json":{"model_id":"x"}});
+        view()
+            .test_id("cell-1")
+            .child(render("figure", json!({"text/plain":"Static alternative"})))
+            .child(render("map", bare.clone()))
+            .child(render("date", bare.clone()))
+            .child(render("saved", bare))
+    })
+}
+
+#[test]
+fn unavailable_widgets_explain_why_and_keep_static_alternatives() {
+    let mut app = launch(Root::of::<UnavailableWidgets>());
+    app.wait_for("text:Static alternative").unwrap();
+    for message in [
+        "Marius does not run custom JavaScript widgets (FigureWidget).",
+        "Marius does not run custom JavaScript widgets (jupyter-leaflet).",
+        "Marius does not support the DatePicker widget.",
+        "This widget is not connected to a kernel. Run the cell to display it.",
+    ] {
+        assert!(app.shows(message), "{message}");
+    }
+    assert!(!app.screen().texts().iter().any(|s| s.contains("hidden()")));
+    assert!(
+        !app.screen()
+            .texts()
+            .iter()
+            .any(|s| s.contains("Unsupported output"))
+    );
 }

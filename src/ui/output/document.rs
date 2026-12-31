@@ -1,13 +1,21 @@
 //! Static rich text shares the Markdown cell renderer and copies the original source.
 use super::{copy_text, with_copy};
 use crate::ui::cell;
+use marius::notebook::{Output, multiline};
 use nsh_base::text_view;
 use nsh_core::prelude::*;
 
 #[derive(Clone)]
+enum Source {
+    Text(SharedString),
+    // The rendered markup can leave out scripts. Copy the whole result.
+    Html(Output),
+}
+
+#[derive(Clone)]
 pub(super) struct Document {
     content: text_view::Document,
-    source: SharedString,
+    source: Source,
     label: &'static str,
 }
 
@@ -18,7 +26,7 @@ impl Document {
         };
         Self {
             content: text_view::Document::new(vec![formula]),
-            source: source.into(),
+            source: Source::Text(source.into()),
             label: "Copy LaTeX",
         }
     }
@@ -26,17 +34,17 @@ impl Document {
     pub(super) fn markdown(source: String) -> Self {
         Self {
             content: cell::parse_markdown(&source),
-            source: source.into(),
+            source: Source::Text(source.into()),
             label: "Copy Markdown",
         }
     }
 
-    pub(super) fn html(source: String) -> Option<Self> {
+    pub(super) fn html(markup: &str, output: &Output) -> Option<Self> {
         // Read static content only. Never pass notebook HTML to a WebView.
-        let content = cell::document_parser().html(&source);
+        let content = cell::document_parser().html(markup);
         (!content.blocks.is_empty()).then(|| Self {
             content,
-            source: source.into(),
+            source: Source::Html(output.clone()),
             label: "Copy HTML",
         })
     }
@@ -44,7 +52,12 @@ impl Document {
     pub(super) fn render(self) -> View {
         with_copy(cell::document_view(self.content), self.label, move || {
             let source = self.source.clone();
-            copy_text(move || source.to_string());
+            copy_text(move || match source {
+                Source::Text(source) => source.to_string(),
+                Source::Html(output) => {
+                    multiline(&output.0["data"]["text/html"]).unwrap_or_default()
+                }
+            });
         })
     }
 }

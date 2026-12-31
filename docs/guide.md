@@ -347,9 +347,9 @@ project.
   followed by `HTML("<h3>Results</h3><p>All checks <b>passed</b>.</p>")`.
   The copy icon copies the HTML source. Links show their text and images
   show their alt text. Scripts, embedded pages and stylesheets are ignored.
-  If the HTML has no static content or exceeds 64,000 bytes, Marius tries
-  JSON and then plain text when available. DataFrames have a separate
-  table preview.
+  If the HTML has no static content or exceeds 64,000 bytes without its
+  scripts, Marius tries JSON and then plain text when available.
+  DataFrames have a separate table preview.
 - Drag across text, a traceback or a value in a table and press **Mod+C**
   to copy the selection to the system clipboard.
 - Hover over a result and click the copy icon on the right to copy the
@@ -415,7 +415,11 @@ project.
   flattening first, for example with `display(df.reset_index())` for a row
   index. Large HTML tables may open only in the separate viewer.
 - Choose **Open interactive Plotly chart** for charts saved with Plotly
-  data. HTML-only charts are unsupported. Interactive charts require
+  data or as HTML from `fig.to_html()` (up to 32 MiB). Marius reads only
+  the figure from the HTML and draws it with its bundled Plotly. One
+  result can offer up to 24 HTML charts. Scripts
+  added with `post_script` do not run, and charts built by handwritten
+  JavaScript are unsupported. Interactive charts require
   WebKitGTK 6.0 on Linux or WebView2 on Windows.
 - For live Python controls, install `ipywidgets` and run the widget cell.
   Run it again after reopening the notebook or restarting the kernel.
@@ -430,4 +434,5 @@ release a slider or leave an input to send its value to the kernel.
 Tabs, accordions, stacks and boxes can
 group controls. Grid boxes use wrapping rows. HTML and HTMLMath display
 plain text without scripts, styling or math typesetting. Custom JavaScript
-widgets are unsupported.
+widgets are unsupported. Marius shows the reason in place of a widget it
+cannot display, along with any static alternative from the kernel.
