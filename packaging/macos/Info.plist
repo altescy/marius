@@ -16,7 +16,20 @@
       <key>CFBundleTypeName</key><string>Jupyter Notebook</string>
       <key>CFBundleTypeRole</key><string>Editor</string>
       <key>LSHandlerRank</key><string>Default</string>
-      <key>CFBundleTypeExtensions</key><array><string>ipynb</string></array>
+      <key>LSItemContentTypes</key><array><string>org.jupyter.ipynb</string></array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.jupyter.ipynb</string>
+      <key>UTTypeDescription</key><string>Jupyter Notebook</string>
+      <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><array><string>ipynb</string></array>
+        <key>public.mime-type</key><string>application/x-ipynb+json</string>
+      </dict>
     </dict>
   </array>
 </dict>
