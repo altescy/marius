@@ -341,7 +341,10 @@ impl Discovery {
     pub fn resolve(&self, preference: ToolPreference, saved: bool) -> (Option<Tools>, bool) {
         match preference {
             ToolPreference::Off => (None, false),
-            ToolPreference::Default => (self.bundled.clone(), false),
+            ToolPreference::Default => (
+                self.bundled.clone(),
+                self.bundled.is_none() && self.local.is_ok(),
+            ),
             ToolPreference::Project | ToolPreference::Auto => {
                 if let Some((_, Ok(tools))) = &self.project {
                     if self.automatic {
@@ -397,8 +400,8 @@ impl Discovery {
         let mut approval = None;
         let mut automatic = false;
         if let Some((_, Ok(tools))) = &project {
-            if tools.pyright.is_none() && tools.mypy.is_none() && tools.pylint.is_none() {
-                automatic = bundled.is_some();
+            if tools.uses_bundled_checkers() {
+                automatic = true;
             } else if let Some(dir) = approvals {
                 approval = Approval::new(dir, tools);
                 automatic = approval.as_ref().is_some_and(Approval::allowed);
@@ -567,13 +570,71 @@ mod tests {
         bundled.bundled = true;
         let default = Discovery::scan_with(root, Some(bundled.clone()), Some(python), None);
         assert_eq!(default.local.as_ref().unwrap(), &bundled);
+        assert_eq!(external.resolve(ToolPreference::Auto, true), (None, false));
         for preference in [ToolPreference::Auto, ToolPreference::Default] {
-            assert_eq!(external.resolve(preference, true), (None, false));
             assert_eq!(
                 default.resolve(preference, true),
                 (Some(bundled.clone()), false)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn explicit_external_defaults_prompt_again_after_refresh_or_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".git")).unwrap();
+        let python = program(root, "python");
+        program(root, "ty");
+        let ruff = program(root, "ruff");
+        let scan = || Discovery::scan_with(root, None, Some(python.clone()), None);
+        let approved = scan().local.unwrap();
+        for saved in [false, true] {
+            assert_eq!(scan().resolve(ToolPreference::Default, saved), (None, true));
+        }
+        fs::write(ruff, "upgrade").unwrap();
+        assert!(approved.verify().await.unwrap_err().is::<ConsentChanged>());
+        let mut refreshed = scan();
+        assert_ne!(refreshed.local.as_ref().unwrap(), &approved);
+        assert_eq!(
+            refreshed.resolve(ToolPreference::Default, true),
+            (None, true)
+        );
+        refreshed.local = Err("Missing Ruff".into());
+        assert_eq!(
+            refreshed.resolve(ToolPreference::Default, true),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn external_ruff_project_remembers_and_revalidates_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let approvals = root.join("approvals");
+        let python = program(root, "python");
+        program(root, "ty");
+        let ruff = program(root, "ruff");
+        let config = root.join("ruff.toml");
+        fs::write(&config, "").unwrap();
+        let scan = || Discovery::scan_with(root, None, Some(python.clone()), Some(&approvals));
+        let initial = scan();
+        assert_eq!(initial.resolve(ToolPreference::Auto, true), (None, true));
+        let approval = initial.approval.unwrap();
+        approval.remember().unwrap();
+        let reopened = scan();
+        let (tools, ask) = reopened.resolve(ToolPreference::Auto, true);
+        assert!(!ask);
+        assert!(tools.unwrap().is_project());
+        assert_eq!(
+            reopened.resolve(ToolPreference::Default, true),
+            (None, true)
+        );
+        fs::write(&config, "line-length = 100").unwrap();
+        assert_eq!(scan().resolve(ToolPreference::Auto, true), (None, true));
+        fs::write(config, "").unwrap();
+        fs::write(ruff, "upgrade").unwrap();
+        assert_eq!(scan().resolve(ToolPreference::Auto, true), (None, true));
     }
 
     #[test]
@@ -699,7 +760,7 @@ mod tests {
         assert_eq!(subsequent.resolve(ToolPreference::Off, true), (None, false));
         assert_eq!(
             subsequent.resolve(ToolPreference::Default, true),
-            (subsequent.bundled.clone(), false)
+            (None, true)
         );
         assert!(
             subsequent
@@ -708,10 +769,7 @@ mod tests {
                 .unwrap()
                 .is_project()
         );
-        assert_eq!(
-            initial.resolve(ToolPreference::Default, true),
-            (initial.bundled.clone(), false)
-        );
+        assert_eq!(initial.resolve(ToolPreference::Default, true), (None, true));
         assert!(initial.resolve(ToolPreference::Project, true).1);
         fs::write(nested.join("pyrightconfig.json"), "{}").unwrap();
         assert!(!scan(&nested).automatic);

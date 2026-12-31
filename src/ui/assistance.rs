@@ -123,12 +123,14 @@ impl Session {
                         return;
                     }
                 };
-                let (tools, ask) = discovery.resolve(assist.preference.get_untracked(), saved);
+                let preference = assist.preference.get_untracked();
+                let (tools, ask) = discovery.resolve(preference, saved);
                 assist.setup_error.set(discovery.setup_error.clone());
                 assist.set(tools);
                 assist.discovery.set(Some(discovery));
                 if ask {
-                    self.confirm_tools(true).await;
+                    self.confirm_tools(preference != ToolPreference::Default)
+                        .await;
                 }
             })
         });

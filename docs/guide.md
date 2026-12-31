@@ -252,8 +252,10 @@ paths before approving. Choose **Show tool paths…** to inspect active tools.
 Click the tool names in the status bar to switch between **Project** and
 **Default** settings or choose **Off** for this notebook. An explicit
 **Default** or **Off** selection survives kernel changes and **Save As…**
-until you switch modes or close the notebook. Click **Python
-tools off** to enable them again. If a warning symbol appears beside the
+until you switch modes or close the notebook. If **Default** uses external
+programs, Marius asks you to approve them again whenever it refreshes tool
+discovery, including after an upgrade. Click **Python tools off** to enable
+them again. If a warning symbol appears beside the
 tool names, click them and choose **Show tool errors…**. The dialog shows
 setup, analysis and completion failures, including missing project tools
 and any error output from failed launches. You can also search for
