@@ -119,7 +119,7 @@ mod live {
             app.press("id:agent-mode").unwrap();
             app.choose_menu_item("Allow auto-run…").unwrap();
             answer(&mut app, "Allow auto-run");
-            app.wait_for("id:agent-stop-auto").unwrap();
+            app.wait_for("id:agent-auto-run").unwrap();
         }
         app.press_key("enter").unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(50);
@@ -175,8 +175,9 @@ mod live {
             app.press("id:agent-group").unwrap();
         }
         assert_eq!(app.screen().count("id:agent-spinner").unwrap(), 0);
-        app.press("id:agent-stop-auto").unwrap();
-        assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+        app.press("id:agent-mode").unwrap();
+        app.choose_menu_item("Stop auto-run").unwrap();
+        assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
         assert!(
             app.screen()
                 .texts()
@@ -419,7 +420,7 @@ fn notebook_reports_current_permissions_after_mode_changes() {
         app.choose_menu_item(item).unwrap();
     }
     answer(&mut app, "Allow auto-run");
-    app.wait_for("id:agent-stop-auto").unwrap();
+    app.wait_for("id:agent-auto-run").unwrap();
     check(&mut app, "auto_edit", true, true);
     app.press("id:agent-mode").unwrap();
     app.choose_menu_item("Read only").unwrap();
@@ -435,20 +436,99 @@ fn auto_run_can_be_granted_before_a_run_and_revoked() {
         app.choose_menu_item("Allow auto-run…").unwrap();
         answer(&mut app, choice);
         if choice == "Cancel" {
-            assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+            assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
         }
     }
-    app.wait_for("id:agent-stop-auto").unwrap();
+    app.wait_for("id:agent-auto-run").unwrap();
     app.press("id:switch-kernel").unwrap();
-    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
     for choice in ["Stop auto-run", "Read only"] {
         app.press("id:agent-mode").unwrap();
         app.choose_menu_item("Allow auto-run…").unwrap();
         answer(&mut app, "Allow auto-run");
-        app.wait_for("id:agent-stop-auto").unwrap();
+        app.wait_for("id:agent-auto-run").unwrap();
         app.press("id:agent-mode").unwrap();
         app.choose_menu_item(choice).unwrap();
-        assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+        assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
+    }
+}
+
+#[test]
+fn auto_run_indicator_fits_inside_permissions_without_shifting_chat() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.answer_dialogs_myself();
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Auto edit").unwrap();
+    app.drag(
+        "id:agent-divider",
+        Point::new(px(45.), px(0.)),
+        Default::default(),
+    )
+    .unwrap();
+    let bounds = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds;
+    let chat = bounds(&app, "id:agent-chat");
+    let input = bounds(&app, "id:agent-input");
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Allow auto-run…").unwrap();
+    answer(&mut app, "Allow auto-run");
+    app.wait_for("id:agent-auto-run").unwrap();
+    assert_eq!(bounds(&app, "id:agent-chat"), chat);
+    assert_eq!(bounds(&app, "id:agent-input"), input);
+    let mode = bounds(&app, "id:agent-mode");
+    let indicator = bounds(&app, "id:agent-auto-run");
+    let model = bounds(&app, "id:agent-model");
+    assert!(mode.origin.x <= indicator.origin.x);
+    assert!(indicator.origin.x + indicator.size.width <= mode.origin.x + mode.size.width);
+    assert!(mode.origin.x + mode.size.width <= model.origin.x);
+    assert_eq!(
+        mode.origin.y + mode.size.height * 0.5,
+        indicator.origin.y + indicator.size.height * 0.5
+    );
+    app.press("id:agent-auto-run").unwrap();
+    app.choose_menu_item("Stop auto-run").unwrap();
+    assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
+    assert_eq!(bounds(&app, "id:agent-chat"), chat);
+}
+
+#[test]
+fn compact_tool_rows_in_both_appearances() {
+    use crate::ui::theme;
+    use nsh_core::platform::ColorScheme;
+    for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+        let mut config = EngineConfig::new(Root::of::<ToolRequests>().tokens(crate::ui::tokens()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.viewport = Size::new(px(980.), px(780.));
+        config.environment.color_scheme = scheme;
+        let mut app = Headless::start(config).unwrap();
+        let bounds = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds;
+        app.wait_for("id:inspect").unwrap();
+        app.press("id:inspect").unwrap();
+        app.wait_for("text:shared").unwrap();
+        assert_eq!(bounds(&app, "id:agent-history").size.height, px(24.));
+        assert_eq!(
+            bounds(&app, "id:agent-raw").size,
+            Size::new(px(22.), px(22.))
+        );
+        app.hover("id:agent-details").unwrap();
+        let hover = if scheme == ColorScheme::Dark {
+            theme::CONTROL_HOVER.dark
+        } else {
+            theme::CONTROL_HOVER.light
+        };
+        let style = app
+            .screen()
+            .view_style("id:agent-details")
+            .unwrap()
+            .unwrap();
+        assert_eq!(style.background_color, Some(u32::from(Rgba::from(hover))));
+        app.press("id:list").unwrap();
+        app.wait_for("id:agent-group").unwrap();
+        assert_eq!(bounds(&app, "id:agent-history").size.height, px(24.));
+        app.press("id:unknown-run").unwrap();
+        app.wait_for("text:Failed").unwrap();
+        let group = bounds(&app, "id:agent-group");
+        let next = bounds(&app, "id:agent-details");
+        assert_eq!(next.origin.y - group.origin.y - group.size.height, px(4.));
     }
 }
 
@@ -594,6 +674,8 @@ fn edit_review_rechecks_source_and_permissions() {
     let mut app = launch(Root::of::<ToolRequests>());
     app.press("id:propose").unwrap();
     app.wait_for("text:Edit cell 1").unwrap();
+    let header = app.screen().layout("id:agent-details").unwrap().unwrap();
+    assert_eq!(header.bounds.size.height, px(38.));
     assert_eq!(app.screen().count("id:agent-allow-session").unwrap(), 0);
     assert!(
         app.screen()
@@ -653,7 +735,7 @@ fn run_needs_approval_for_the_same_kernel_even_in_auto_edit() {
     app.press("id:switch-kernel").unwrap();
     app.press("id:agent-accept").unwrap();
     app.wait_for("text:Kernel changed").unwrap();
-    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
     app.press("id:execute").unwrap();
     app.wait_for("text:Run cell 1").unwrap();
     app.press("id:agent-reject").unwrap();
@@ -670,7 +752,7 @@ fn stale_and_cancelled_runs_do_not_grant_auto_run() {
     app.press("id:agent-allow-session").unwrap();
     app.press("id:cancel-tool").unwrap();
     app.wait_for("text:cancelled").unwrap();
-    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
 
     app.press("id:execute").unwrap();
     app.wait_for("text:Run once").unwrap();
@@ -679,7 +761,7 @@ fn stale_and_cancelled_runs_do_not_grant_auto_run() {
     app.press("id:agent-accept").unwrap();
     app.wait_for("text:Cell changed. Read it again before continuing.")
         .unwrap();
-    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-auto-run").unwrap(), 0);
 }
 
 #[test]

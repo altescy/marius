@@ -303,6 +303,7 @@ fn attachments(s: Session) {
 }
 
 fn message(s: Session, m: Message) -> View {
+    let question = matches!(m.role, Role::User);
     let (content, id) = match m.role {
         Role::User => (
             view()
@@ -340,25 +341,37 @@ fn message(s: Session, m: Message) -> View {
             "agent-copy-notice",
         ),
     };
-    view().group().pr(px(23.)).child(content).child(
-        control(id, "Copy message", move || {
-            let source = m.text.clone();
-            spawn(async move {
-                if nsh_core::element::set_clipboard_text(source).await
-                    == nsh_core::element::ClipboardWrite::Failed
-                {
-                    crate::ui::files::message("Could not copy the message to the clipboard.");
-                }
-            });
-        })
-        .absolute()
-        .right(px(0.))
-        .top(px(0.))
-        .size(px(21.))
-        .opacity(0.)
-        .group_hover(|v| v.opacity(1.))
-        .child(Icon::Copy.draw(14., theme::TEXT_SECONDARY)),
-    )
+    let copy = control(id, "Copy message", move || {
+        let source = m.text.clone();
+        spawn(async move {
+            if nsh_core::element::set_clipboard_text(source).await
+                == nsh_core::element::ClipboardWrite::Failed
+            {
+                crate::ui::files::message("Could not copy the message to the clipboard.");
+            }
+        });
+    })
+    .size(px(21.))
+    .opacity(0.)
+    .group_hover(|v| v.opacity(1.))
+    .child(Icon::Copy.draw(14., theme::TEXT_SECONDARY));
+    if question {
+        view()
+            .group()
+            .items_end()
+            .pl(px(24.))
+            .mt(px(8.))
+            .gap(px(3.))
+            .child(content)
+            .child(copy)
+    } else {
+        view()
+            .group()
+            .my(px(8.))
+            .pr(px(23.))
+            .child(content)
+            .child(copy.absolute().right(px(0.)).top(px(0.)))
+    }
 }
 
 impl Review {
@@ -367,12 +380,12 @@ impl Review {
     }
 }
 
-fn spinner() -> View {
+fn spinner(size: f32) -> View {
     view()
         .test_id("agent-spinner")
-        .size(px(14.))
+        .size(px(size))
         .when(!nsh_core::element::reduce_motion(), |v| v.animate_spin())
-        .child(Icon::Running.draw(14., theme::ACCENT))
+        .child(Icon::Running.draw(size, theme::ACCENT))
 }
 
 fn progress(a: Panel) -> impl IntoElement {
@@ -402,7 +415,7 @@ fn progress(a: Panel) -> impl IntoElement {
                 .items_center()
                 .gap(px(7.))
                 .p(px(4.))
-                .child(spinner())
+                .child(spinner(14.))
                 .child(
                     text(move || label.get())
                         .text_size(px(12.))
@@ -472,6 +485,32 @@ fn history(messages: &[Message]) -> Vec<Entry> {
     rows
 }
 
+fn history_card(expanded: Signal<bool>) -> View {
+    view().test_id("agent-history").rounded(px(7.)).bg(move || {
+        if expanded.get() {
+            theme::SURFACE_SUBTLE
+        } else {
+            AdaptiveColor::TRANSPARENT
+        }
+    })
+}
+
+fn tool_header(header: View, expanded: Signal<bool>, pending: bool) -> View {
+    header
+        .h(px(if pending { 38. } else { 24. }))
+        .gap(px(if pending { 8. } else { 6. }))
+        .pl(px(if pending { 10. } else { 6. }))
+        .pr(px(if pending { 8. } else { 6. }))
+        .child(dynamic(move || {
+            let icon = if expanded.get() {
+                Icon::Chevron
+            } else {
+                Icon::Right
+            };
+            icon.draw(if pending { 14. } else { 12. }, theme::TEXT_SECONDARY)
+        }))
+}
+
 fn batch(s: Session, kind: Batch, cards: impl Fn() -> Vec<Arc<Review>> + Copy + 'static) -> View {
     let expanded = signal(false);
     let icon = match kind {
@@ -482,58 +521,41 @@ fn batch(s: Session, kind: Batch, cards: impl Fn() -> Vec<Arc<Review>> + Copy + 
     let count = computed(move || cards().len());
     let header = control("agent-group", "Toggle tool calls", move || {
         expanded.update(|v| *v = !*v)
-    })
-    .w_full()
-    .h(px(38.))
-    .gap(px(8.))
-    .px(px(10.))
-    .child(dynamic(move || {
-        if expanded.get() {
-            Icon::Chevron
-        } else {
-            Icon::Right
-        }
-        .draw(14., theme::TEXT_SECONDARY)
-    }))
-    .child(icon.draw(14., theme::ACCENT))
-    .child(
-        text(move || match kind {
-            Batch::Inspect => "Inspected notebook".into(),
-            Batch::Output => format!("{} output reads", count.get()),
-            Batch::Run => format!("{} cell runs", count.get()),
-        })
-        .flex_1()
-        .truncate()
-        .text_color(theme::TEXT)
-        .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM),
-    )
-    .child(
-        text(move || match kind {
-            Batch::Inspect => format!("{} calls", count.get()),
-            Batch::Output => "Auto".into(),
-            Batch::Run => "Auto · Completed".into(),
-        })
-        .text_color(theme::TEXT_SECONDARY)
-        .text_size(px(11.)),
-    );
-    view()
-        .test_id("agent-history")
-        .bg(theme::SURFACE_SUBTLE)
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::BORDER)
-        .child(header)
-        .child(when(
-            move || expanded.get(),
-            move || {
-                view().px(px(6.)).pb(px(6.)).gap(px(4.)).child(each(
-                    cards,
-                    |card| card.id,
-                    move |card, _| dynamic(move || review(s, card.get())),
-                ))
-            },
-        ))
+    });
+    let header = tool_header(header, expanded, false)
+        .w_full()
+        .child(icon.draw(12., theme::ACCENT))
+        .child(
+            text(move || match kind {
+                Batch::Inspect => "Inspected notebook".into(),
+                Batch::Output => format!("{} output reads", count.get()),
+                Batch::Run => format!("{} cell runs", count.get()),
+            })
+            .flex_1()
+            .truncate()
+            .text_color(theme::TEXT)
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM),
+        )
+        .child(
+            text(move || match kind {
+                Batch::Inspect => format!("{} calls", count.get()),
+                Batch::Output => "Auto".into(),
+                Batch::Run => "Auto · Completed".into(),
+            })
+            .text_color(theme::TEXT_SECONDARY)
+            .text_size(px(11.)),
+        );
+    history_card(expanded).child(header).child(when(
+        move || expanded.get(),
+        move || {
+            view().px(px(6.)).pb(px(6.)).gap(px(4.)).child(each(
+                cards,
+                |card| card.id,
+                move |card, _| dynamic(move || review(s, card.get())),
+            ))
+        },
+    ))
 }
 
 fn messages(s: Session) -> impl IntoElement {
@@ -564,7 +586,7 @@ fn messages(s: Session) -> impl IntoElement {
     );
     let content = view()
         .p(px(12.))
-        .gap(px(8.))
+        .gap(px(4.))
         .on_touch(move |event: &nsh_core::TouchEvent| {
             // Let a message selection own Copy even when the composer or editor had focus.
             if event.phase == nsh_core::TouchPhase::Start {
@@ -780,37 +802,26 @@ fn review(s: Session, card: Arc<Review>) -> View {
     let summary = control("agent-details", "Toggle details", move || {
         raw.set(false);
         expanded.update(|v| *v = !*v)
-    })
-    .flex_1()
-    .min_w(px(0.))
-    .gap(px(8.))
-    .pl(px(10.))
-    .pr(px(8.))
-    .h(px(38.))
-    .child(dynamic(move || {
-        if expanded.get() {
-            Icon::Chevron
+    });
+    let summary = tool_header(summary, expanded, pending)
+        .flex_1()
+        .min_w(px(0.))
+        .child(
+            text(card.title.clone())
+                .flex_1()
+                .truncate()
+                .text_color(theme::TEXT)
+                .text_size(px(if pending { 13. } else { 12. }))
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(if card.running() {
+            Some(spinner(12.))
+        } else if icon != Icon::Complete {
+            Some(view().child(icon.draw(if pending { 14. } else { 12. }, tint)))
         } else {
-            Icon::Right
-        }
-        .draw(14., theme::TEXT_SECONDARY)
-    }))
-    .child(
-        text(card.title.clone())
-            .flex_1()
-            .truncate()
-            .text_color(theme::TEXT)
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM),
-    )
-    .child(if card.running() {
-        Some(spinner())
-    } else if icon != Icon::Complete {
-        Some(view().child(icon.draw(14., tint)))
-    } else {
-        None
-    })
-    .child(text(label).text_color(tint).text_size(px(11.)));
+            None
+        })
+        .child(text(label).text_color(tint).text_size(px(11.)));
     let mut header = view().flex_row().items_center().child(summary);
     if card.raw.is_some() {
         header = header.child(dynamic(move || {
@@ -820,11 +831,11 @@ fn review(s: Session, card: Arc<Review>) -> View {
                 raw.set(!active);
                 expanded.set(true);
             })
-            .size(px(28.))
-            .mr(px(5.))
+            .size(px(22.))
+            .mr(px(2.))
             .when(active, |v| v.bg(theme::SELECTION))
             .child(Icon::Braces.draw(
-                15.,
+                12.,
                 if active {
                     theme::ACCENT
                 } else {
@@ -870,22 +881,19 @@ fn review(s: Session, card: Arc<Review>) -> View {
             })
         },
     );
-    let mut item = view()
-        .test_id(if pending {
-            "agent-review"
-        } else {
-            "agent-history"
-        })
-        .bg(theme::SURFACE_SUBTLE)
-        .rounded(px(8.))
-        .border_1()
-        .border_color(if pending {
-            theme::ACCENT
-        } else {
-            theme::BORDER
-        })
-        .child(header)
-        .child(body);
+    let mut item = if pending {
+        view()
+            .test_id("agent-review")
+            .my(px(2.))
+            .bg(theme::SURFACE_SUBTLE)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme::ACCENT)
+    } else {
+        history_card(expanded)
+    }
+    .child(header)
+    .child(body);
     if pending {
         let allow = signal(false);
         if card.offer_auto_run {
@@ -1019,9 +1027,9 @@ fn model(s: Session) -> View {
     })
     .tooltip(crate::ui::toolbar::hint(move || {
         if a.phase.get() == Phase::Offline {
-            "Connect to choose a model"
+            "Connect to choose a model".to_string()
         } else {
-            "Choose model"
+            format!("Choose model · {}", name())
         }
     }))
     .w(auto())
@@ -1067,35 +1075,42 @@ fn status(a: Panel) -> impl IntoElement {
     })
 }
 
+fn permission_menu(s: Session) -> View {
+    let a = s.agent;
+    let auto_run = move || a.auto_run.with(Option::is_some);
+    let label = move || {
+        if auto_run() {
+            "Notebook permissions · Auto-run enabled"
+        } else {
+            "Notebook permissions"
+        }
+    };
+    control("agent-mode", "Notebook permissions", move || {
+        a.permissions(s)
+    })
+    .label(label)
+    .tooltip(crate::ui::toolbar::hint(label))
+    .gap(px(4.))
+    .w(auto())
+    .px(px(4.))
+    .child(when(auto_run, || {
+        view()
+            .test_id("agent-auto-run")
+            .child(Icon::Play.draw(12., theme::ACCENT))
+    }))
+    .child(
+        text(move || a.mode.get().name())
+            .text_size(px(12.))
+            .text_color(theme::TEXT_SECONDARY),
+    )
+    .child(Icon::Chevron.draw(12., theme::TEXT_SECONDARY))
+}
+
 fn composer(s: Session) -> impl IntoElement {
     let a = s.agent;
     view()
         .p(px(10.0))
         .gap(px(7.0))
-        .child(when(
-            move || a.auto_run.get().is_some(),
-            move || {
-                view().items_start().child(
-                    control(
-                        "agent-stop-auto",
-                        "Stop automatic cell execution",
-                        move || a.revoke_auto_run(),
-                    )
-                    .w(auto())
-                    .h(px(26.))
-                    .px(px(8.))
-                    .gap(px(5.))
-                    .bg(theme::SURFACE_SUBTLE)
-                    .child(Icon::Play.draw(12., theme::WARNING))
-                    .child(
-                        text("Auto-run")
-                            .text_color(theme::WARNING)
-                            .text_size(px(12.)),
-                    )
-                    .child(Icon::Close.draw(13., theme::WARNING)),
-                )
-            },
-        ))
         .child(dynamic(move || {
             let chips = a.attachments.get();
             if chips.is_empty() {
@@ -1172,20 +1187,7 @@ fn composer(s: Session) -> impl IntoElement {
                             })
                             .child(Icon::Plus.draw(17.0, theme::TEXT)),
                         )
-                        .child(
-                            control("agent-mode", "Notebook permissions", move || {
-                                a.permissions(s)
-                            })
-                            .gap(px(4.))
-                            .w(auto())
-                            .px(px(4.))
-                            .child(
-                                text(move || a.mode.get().name())
-                                    .text_size(px(12.))
-                                    .text_color(theme::TEXT_SECONDARY),
-                            )
-                            .child(Icon::Chevron.draw(12., theme::TEXT_SECONDARY)),
-                        )
+                        .child(permission_menu(s))
                         .child(view().flex_1())
                         .child(model(s))
                         .child(dynamic(move || submit(s))),

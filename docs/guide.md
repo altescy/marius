@@ -320,12 +320,13 @@ including code it adds or edits. Runs can change kernel state and access
 files and network resources available to the kernel. Marius still checks
 cell revisions and requires an idle execution queue.
 
-Click **Auto-run ×** above the message box or choose **Stop auto-run**
-from the permissions menu to revoke permission. It also
-ends on disconnect, a new conversation, a switch to read-only mode, a
-change of notebook directory or a kernel change or restart. Hiding the
-panel keeps the connection and its permissions active. Auto-run does not
-grant permission to edit cells, delete them or share their outputs.
+While auto-run is enabled, a small play icon appears beside **Ask** or
+**Auto edit** in the message box. Open the permissions menu and choose
+**Stop auto-run** to revoke permission. Permission also ends when you
+disconnect, start a new conversation, switch to read-only mode, change
+the notebook directory or switch or restart the kernel. Hiding the panel
+keeps the connection and its permissions active. Auto-run does not grant
+permission to edit cells, delete them or share their outputs.
 
 Cell sources and diagnostics are available throughout the connected
 conversation during prompts. For outputs choose **Connect & share outputs**

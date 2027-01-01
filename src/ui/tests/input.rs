@@ -1020,9 +1020,41 @@ fn ChatSelection() -> impl IntoElement {
         let s = Session::new(workspace, workspace.take());
         s.toggle_agent();
         s.agent
-            .sample_exchange("Explain this", "**Answer**\n\nselect-me");
+            .sample_exchange("12341234", "**Answer**\n\nselect-me");
         super::super::notebook(s)
     })
+}
+
+#[test]
+fn question_copy_appears_below_the_bubble_without_shifting_the_reply() {
+    let mut app = launch(Root::of::<ChatSelection>());
+    app.wait_for("id:agent-answer").unwrap();
+    let bounds = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds;
+    let opacity = |app: &Headless| {
+        app.screen()
+            .view_style("id:agent-copy-question")
+            .unwrap()
+            .unwrap()
+            .effective_opacity
+    };
+    let question = bounds(&app, "id:agent-question");
+    let copy = bounds(&app, "id:agent-copy-question");
+    let reply = bounds(&app, "id:agent-answer");
+    assert!(question.origin.x > reply.origin.x);
+    assert_eq!(
+        question.origin.x + question.size.width,
+        copy.origin.x + copy.size.width
+    );
+    assert!(copy.origin.y >= question.origin.y + question.size.height);
+    assert!(reply.origin.y > copy.origin.y + copy.size.height);
+    assert_eq!(opacity(&app), 0.);
+    app.hover("id:agent-question").unwrap();
+    assert_eq!(opacity(&app), 1.);
+    app.hover("id:agent-copy-question").unwrap();
+    assert_eq!(opacity(&app), 1.);
+    assert_eq!(bounds(&app, "id:agent-answer"), reply);
+    app.hover("id:agent-answer").unwrap();
+    assert_eq!(opacity(&app), 0.);
 }
 
 #[test]
@@ -1030,12 +1062,8 @@ fn chat_messages_support_selection_and_full_source_copy() {
     let mut app = launch(Root::of::<ChatSelection>());
     app.wait_for("id:agent-answer").unwrap();
     for (line, expected, id, whole) in [
-        (
-            "Explain this",
-            "Explain this",
-            "agent-copy-question",
-            "Explain this",
-        ),
+        // The drag starts at the center of the fitted bubble, between identical halves.
+        ("12341234", "1234", "agent-copy-question", "12341234"),
         (
             "select-me",
             "select-me",
