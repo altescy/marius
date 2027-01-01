@@ -185,6 +185,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_permission_denials_instruct_the_agent_to_stop_retrying() {
+        let (_turn, active) = watch::channel(Some(CancellationToken::new()));
+        let (sender, mut receive) = mpsc::channel(1);
+        let events = Events {
+            sender,
+            turn: active,
+        };
+        for (error, denied) in [
+            (
+                anyhow::Error::new(tools::PermissionDenied("Notebook is read only")),
+                true,
+            ),
+            (
+                anyhow::anyhow!("Cell changed. Read it again before continuing."),
+                false,
+            ),
+        ] {
+            let (result, ()) = tokio::join!(events.request(Operation::Notebook), async {
+                let Some(Event::Tool(_, reply)) = receive.recv().await else {
+                    panic!("Missing notebook request")
+                };
+                reply.send(Err(error)).unwrap();
+            });
+            let result = result.unwrap();
+            assert_eq!(result.is_error, Some(true));
+            let value = result.structured_content.unwrap();
+            assert_eq!(
+                value["error"].as_str().unwrap().contains("Do not retry"),
+                denied
+            );
+            assert_eq!(value["retryable"].as_bool(), denied.then_some(false));
+        }
+    }
+
+    #[tokio::test]
     async fn requests_expire_with_the_prompt() {
         let (turn, active) = watch::channel(None);
         let (sender, mut receive) = mpsc::channel(1);

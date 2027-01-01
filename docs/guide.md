@@ -299,6 +299,10 @@ Choose a mode from the permissions menu beside **+** in the message box.
 | Read only | Blocked | Blocked | Blocked |
 | Auto edit | Apply immediately | Confirm | Confirm or allow for session |
 
+Marius sends the current mode, auto-run permission and output sharing
+setting with each message. The agent can check them again during a task.
+If you decline a request, Marius tells the agent to stop retrying it.
+
 Switching between **Ask** and **Auto edit** affects new requests. You can
 still accept or reject a pending edit. **Read only** blocks pending changes
 and revokes automatic execution.

@@ -33,12 +33,34 @@ fn next_item(request: &Value, tool: &str) -> Value {
         .collect::<Vec<_>>();
     let step = results.len();
     let (tool, args) = match (tool, step) {
-        ("notebook", 0) => ("read_cell", json!({"cell_id":1})),
+        ("notebook", 0) => {
+            if !request["input"]
+                .to_string()
+                .contains("Permissions at send time: Ask")
+            {
+                return message("Missing permissions");
+            }
+            ("list_cells", json!({}))
+        }
+        ("notebook", 1)
+            if !results[0]["output"]
+                .to_string()
+                .contains("preview_complete") =>
+        {
+            return message("Missing preview completeness");
+        }
         ("notebook", 1) => (
             "edit_cell",
             json!({"cell_id":1,"revision":0,"source":"value = 6 * 7"}),
         ),
         ("notebook", 2) => ("run_cell", json!({"cell_id":1,"revision":1})),
+        ("notebook", 3 | 4)
+            if !results[step - 1]["output"]
+                .to_string()
+                .contains("poll_required") =>
+        {
+            return message("Missing execution polling hint");
+        }
         ("notebook", 3) => ("run_cell", json!({"cell_id":2,"revision":0})),
         ("notebook", 4) => ("read_output", json!({"cell_id":2})),
         (_, 0) => (tool, json!({})),
@@ -125,7 +147,7 @@ pub fn agent(program: &str, home: &Path, model: &str) -> Result<Command> {
                     "openai": {"options": {"baseURL": format!("{model}/v1"), "apiKey": "fixture"}}
                 },
                 "permission": {
-                    "*": "deny", "marius_read_cell": "ask", "marius_edit_cell": "ask",
+                    "*": "deny", "marius_read_cell": "ask", "marius_list_cells": "ask", "marius_edit_cell": "ask",
                     "marius_run_cell":"ask", "marius_read_output":"ask"
                 }
             }).to_string());

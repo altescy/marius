@@ -186,6 +186,66 @@ mod live {
 }
 
 #[component]
+fn SlowAgentRun() -> impl IntoElement {
+    use marius::agent::tools::{Operation, Revision};
+    use tokio_util::sync::CancellationToken;
+    desktop::window().id("main").content(|| {
+        let mut doc = Document::blank();
+        doc.cells[0] = Cell::new(
+            CellId(1),
+            "import time\ntime.sleep(6)\nraise ValueError('fixture')".into(),
+            Kind::Code,
+        );
+        let workspace = Workspace::new(super::super::files::Windows::new(), doc);
+        let s = Session::new(workspace, workspace.take());
+        s.apply_kernel(super::super::kernels::Choice::Python(
+            std::env::var_os("MARIUS_TEST_PYTHON").unwrap().into(),
+        ));
+        s.toggle_agent();
+        s.agent.phase.set(super::super::agent::Phase::Working);
+        let result = signal(String::new());
+        spawn(async move {
+            let request = |op| async move {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                super::super::agent::handle(s, op, send, CancellationToken::new()).await;
+                receive.await.unwrap().unwrap()
+            };
+            let run = request(Operation::Run(Revision {
+                cell_id: 1,
+                revision: 0,
+            }))
+            .await;
+            assert_eq!(run["status"], "running");
+            assert_eq!(run["poll_required"], true);
+            let id = run["execution_id"].as_u64().unwrap();
+            let mut status = run;
+            while status["poll_required"] == true {
+                timer(Duration::from_millis(500)).await;
+                status = request(Operation::Status(id)).await;
+            }
+            assert_eq!(status["status"], "failed");
+            assert_eq!(status["poll_required"], false);
+            result.set("Polling finished".into());
+        });
+        view()
+            .flex_1()
+            .child(text(move || result.get()))
+            .child(super::super::notebook(s))
+    })
+}
+
+#[test]
+#[ignore = "requires MARIUS_TEST_PYTHON with ipykernel and loopback sockets"]
+fn slow_agent_run_stops_polling_on_failure() {
+    let mut app = launch(Root::of::<SlowAgentRun>());
+    app.wait_for("id:agent-accept").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for_within("text:Polling finished", Duration::from_secs(35))
+        .unwrap();
+    assert!(app.shows("Approved · Failed"));
+}
+
+#[component]
 fn ToolRequests() -> impl IntoElement {
     use marius::agent::tools::{Diagnostics, Edit, Operation, OutputPage, Page, Revision};
     use tokio_util::sync::CancellationToken;
@@ -212,8 +272,12 @@ fn ToolRequests() -> impl IntoElement {
                 spawn(super::super::agent::handle(s, op.clone(), send, token));
                 spawn(async move {
                     result.set(match receive.await {
+                        Ok(Ok(value)) if id == "permissions" => value["permissions"].to_string(),
                         Ok(Ok(value)) => value["status"].as_str().unwrap_or("shared").to_owned(),
-                        Ok(Err(error)) => error,
+                        Ok(Err(error)) if error.is::<marius::agent::tools::PermissionDenied>() => {
+                            format!("Denied · {error}")
+                        }
+                        Ok(Err(error)) => error.to_string(),
                         Err(_) => "cancelled".into(),
                     });
                 });
@@ -234,6 +298,7 @@ fn ToolRequests() -> impl IntoElement {
             .child(execute("mixed-wrapper",ToolState::Completed,json!([{"tool":"marius.list_cells","status":"completed"},{"tool":"other.query","status":"completed"}])))
             .child(execute("failed-wrapper",ToolState::Failed,json!([{"tool":"marius.list_cells","status":"completed"}])))
             .child(request("inspect", Operation::Notebook))
+            .child(request("permissions", Operation::Notebook))
             .child(request(
                 "list",
                 Operation::List(Page {
@@ -321,6 +386,28 @@ fn pending_edit_survives_switch_to_auto_edit() {
     app.wait_for("text:applied").unwrap();
     assert!(app.shows("replacement") && app.shows("Approved"));
     assert_eq!(app.screen().count("id:agent-history").unwrap(), 1);
+}
+
+#[test]
+fn notebook_reports_current_permissions_after_mode_changes() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.answer_dialogs_myself();
+    let check = |app: &mut Headless, mode: &str, auto_run: bool, share_outputs: bool| {
+        app.press("id:permissions").unwrap();
+        let expected = json!({"mode":mode,"auto_run":auto_run,"share_outputs":share_outputs});
+        app.wait_for(&format!("text:{expected}")).unwrap();
+    };
+    check(&mut app, "ask", false, false);
+    for item in ["Auto edit", "Share output previews", "Allow auto-run…"] {
+        app.press("id:agent-mode").unwrap();
+        app.choose_menu_item(item).unwrap();
+    }
+    answer(&mut app, "Allow auto-run");
+    app.wait_for("id:agent-stop-auto").unwrap();
+    check(&mut app, "auto_edit", true, true);
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Read only").unwrap();
+    check(&mut app, "read_only", false, true);
 }
 
 #[test]
@@ -451,7 +538,8 @@ fn edit_review_rechecks_source_and_permissions() {
     app.press("id:agent-mode").unwrap();
     app.choose_menu_item("Read only").unwrap();
     app.press("id:agent-accept").unwrap();
-    app.wait_for("text:Notebook permissions changed").unwrap();
+    app.wait_for("text:Denied · Notebook switched to read only")
+        .unwrap();
     app.wait_for("text:Approved · Failed").unwrap();
     app.press("id:agent-details").unwrap();
     app.wait_for("id:agent-detail-body").unwrap();
@@ -463,7 +551,7 @@ fn edit_review_rechecks_source_and_permissions() {
     );
     app.press("id:agent-details").unwrap();
     app.press("id:propose").unwrap();
-    app.wait_for("text:Notebook is read only").unwrap();
+    app.wait_for("text:Denied · Notebook is read only").unwrap();
     app.press("id:agent-mode").unwrap();
     app.choose_menu_item("Ask").unwrap();
     app.press("id:propose").unwrap();
@@ -481,7 +569,7 @@ fn run_needs_approval_for_the_same_kernel_even_in_auto_edit() {
     app.press("id:agent-mode").unwrap();
     app.choose_menu_item("Read only").unwrap();
     app.press("id:execute").unwrap();
-    app.wait_for("text:Notebook is read only").unwrap();
+    app.wait_for("text:Denied · Notebook is read only").unwrap();
     app.press("id:agent-mode").unwrap();
     app.choose_menu_item("Auto edit").unwrap();
     app.press("id:execute").unwrap();
@@ -502,7 +590,7 @@ fn run_needs_approval_for_the_same_kernel_even_in_auto_edit() {
     app.press("id:execute").unwrap();
     app.wait_for("text:Run cell 1").unwrap();
     app.press("id:agent-reject").unwrap();
-    app.wait_for("text:User declined the request. Do not retry.")
+    app.wait_for("text:Denied · User declined the request")
         .unwrap();
     assert!(app.shows("Disconnected"));
 }
@@ -537,14 +625,15 @@ fn auto_edit_still_reviews_deletion_and_output() {
     app.press("id:remove").unwrap();
     app.wait_for("text:Delete cell 1").unwrap();
     app.press("id:agent-reject").unwrap();
-    app.wait_for("text:User declined the request. Do not retry.")
+    app.wait_for("text:Denied · User declined the request")
         .unwrap();
     assert!(app.shows("replacement"));
     assert!(app.shows("Rejected"));
     app.press("id:share").unwrap();
     app.wait_for("text:Share output from cell 1").unwrap();
     app.press("id:agent-reject").unwrap();
-    app.wait_for("text:Output sharing declined").unwrap();
+    app.wait_for("text:Denied · Output sharing declined")
+        .unwrap();
     app.press("id:share").unwrap();
     app.wait_for("id:agent-review").unwrap();
     app.press("id:cancel-tool").unwrap();

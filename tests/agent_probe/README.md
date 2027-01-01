@@ -83,7 +83,9 @@ done
 This test drives the headless notebook panel with the real agent process,
 the production ACP and MCP implementation and a local Python kernel. It
 opens the model picker with an unsent draft, selects a model, then sends
-the request. The scripted model reads and edits the first cell. One case
+the request. The scripted model checks the permission hint, lists both
+cells and edits the first without a separate read. It checks the polling
+hint on each run before continuing to the next operation. One case
 grants session permission on the first run card. The other grants it from
 the composer before sending. Both check that the second cell uses the first
 cell's value, its approved output reaches the conversation and each tool

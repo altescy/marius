@@ -12,6 +12,7 @@ use std::{collections::VecDeque, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const CELL_LIMIT: usize = 128 * 1024;
+const PREVIEW_CHARS: usize = 160;
 
 // A grant belongs to one agent connection and one running kernel. Capture the
 // generation after dispatch, since starting an idle notebook creates a kernel.
@@ -103,11 +104,28 @@ enum Policy {
     Run,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Run {
     id: u64,
     cell: CellId,
     revision: u64,
     state: &'static str,
+}
+
+impl Run {
+    fn running(&self) -> bool {
+        self.state == "running"
+    }
+
+    fn status(&self) -> Value {
+        json!({
+            "execution_id": self.id,
+            "cell_id": self.cell.0,
+            "revision": self.revision,
+            "status": self.state,
+            "poll_required": self.running(),
+        })
+    }
 }
 
 impl Panel {
@@ -132,11 +150,10 @@ impl Panel {
         });
     }
 
-    fn status(self, id: u64) -> Result<Value> {
-        self.runs.with(|runs| {
-            let run = runs.iter().find(|r| r.id == id).context("Unknown execution ID")?;
-            Ok(json!({"execution_id":id,"cell_id":run.cell.0,"revision":run.revision,"status":run.state}))
-        })
+    fn run(self, id: u64) -> Result<Run> {
+        self.runs
+            .with(|runs| runs.iter().find(|r| r.id == id).copied())
+            .context("Unknown execution ID")
     }
 }
 
@@ -151,6 +168,13 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Code => "code",
         Kind::Markdown => "markdown",
         Kind::Raw => "raw",
+    }
+}
+
+fn source_preview(source: &str) -> (&str, bool) {
+    match source.char_indices().nth(PREVIEW_CHARS) {
+        Some((end, _)) => (&source[..end], false),
+        None => (source, true),
     }
 }
 
@@ -169,7 +193,9 @@ fn describe(s: Session, row: Row, full: bool) -> Result<Value> {
             ensure!(c.source().len() <= CELL_LIMIT, "Cell is too large to share");
             value["source"] = json!(c.source());
         } else {
-            value["preview"] = json!(c.source().chars().take(160).collect::<String>());
+            let (preview, complete) = source_preview(c.source());
+            value["preview_complete"] = json!(complete);
+            value["preview"] = json!(preview);
         }
         Ok(value)
     })
@@ -304,10 +330,6 @@ async fn review(
     reply: &mut Reply,
     token: &CancellationToken,
 ) -> Result<Decision> {
-    ensure!(
-        s.agent.mode.get_untracked() != Mode::ReadOnly,
-        "Notebook is read only"
-    );
     let version = s.file.revision.get_untracked();
     let guard = card
         .cell
@@ -323,7 +345,10 @@ async fn review(
         "Request expired"
     );
     let mode = s.agent.mode.get_untracked();
-    ensure!(mode != Mode::ReadOnly, "Notebook permissions changed");
+    ensure!(
+        mode != Mode::ReadOnly,
+        PermissionDenied("Notebook switched to read only")
+    );
     let automatic = match policy {
         Policy::Delete => false,
         Policy::Edit => mode == Mode::AutoEdit,
@@ -337,10 +362,11 @@ async fn review(
         Decision::Automatic
     } else {
         let decision = s.agent.confirm(card, token, reply).await;
+        ensure!(decision != Decision::Cancelled, "Request expired");
         ensure!(
             decision == Decision::Approved
                 || (matches!(policy, Policy::Run) && decision == Decision::AllowSession),
-            "User declined the request. Do not retry."
+            PermissionDenied("User declined the request")
         );
         decision
     };
@@ -350,7 +376,7 @@ async fn review(
     );
     ensure!(
         s.agent.mode.get_untracked() != Mode::ReadOnly,
-        "Notebook permissions changed"
+        PermissionDenied("Notebook switched to read only")
     );
     if structural {
         ensure!(
@@ -382,8 +408,13 @@ async fn perform(
     );
     match op {
         Operation::Notebook => {
-            return Ok(json!({"language":s.kernels.language.get_untracked(),
-            "cells":s.len(),"selected_cell_id":s.current().id.0,"kernel_status":s.runtime.status()}));
+            return Ok(json!({
+                "language": s.kernels.language.get_untracked(),
+                "cells": s.len(),
+                "selected_cell_id": s.current().id.0,
+                "kernel_status": s.runtime.status(),
+                "permissions": s.agent_permissions(),
+            }));
         }
         Operation::List(page) => {
             let cells = s.rows.with_untracked(|rows| {
@@ -418,19 +449,25 @@ async fn perform(
                 !token.is_cancelled() && !reply.is_closed(),
                 "Request expired"
             );
-            let answer = if a.share_outputs.get_untracked() {
+            if a.share_outputs.get_untracked() {
                 a.record(card, Decision::Automatic);
-                true
             } else {
-                a.confirm(card, token, reply).await == Decision::Approved
-            };
-            ensure!(
-                answer && s.index_of(id).is_some(),
-                "Output sharing declined"
-            );
+                let decision = a.confirm(card, token, reply).await;
+                ensure!(decision != Decision::Cancelled, "Request expired");
+                ensure!(
+                    decision == Decision::Approved,
+                    PermissionDenied("Output sharing declined")
+                );
+            }
+            ensure!(s.index_of(id).is_some(), "Cell removed");
             return Ok(data);
         }
-        Operation::Status(id) => return a.status(id),
+        Operation::Status(id) => return Ok(a.run(id)?.status()),
+        // Check permissions before revisions or kernel availability to avoid
+        // suggesting a retry for an operation that is not allowed.
+        _ if a.mode.get_untracked() == Mode::ReadOnly => {
+            bail!(PermissionDenied("Notebook is read only"));
+        }
         Operation::Edit(edit) => {
             let r = validate(s, edit.cell_id, edit.revision)?;
             let old = r.cell.with_untracked(|c| c.shared_source());
@@ -549,12 +586,13 @@ async fn perform(
                 if token.is_cancelled() || reply.is_closed() {
                     bail!("Stopped waiting for kernel");
                 }
-                if a.status(id)?["status"] != "running" {
-                    break;
+                let run = a.run(id)?;
+                if !run.running() {
+                    return Ok(run.status());
                 }
                 timer(Duration::from_millis(100)).await;
             }
-            return a.status(id);
+            return Ok(a.run(id)?.status());
         }
     }
     Ok(json!({"status":"applied"}))
@@ -589,9 +627,7 @@ pub(in crate::ui) async fn handle(
         Review::new(s, request, cell.map(CellId), title, "", String::new()),
         Decision::Running,
     );
-    let result = perform(s, request, op, &mut reply, &token)
-        .await
-        .map_err(|e| e.to_string());
+    let result = perform(s, request, op, &mut reply, &token).await;
     a.update_card(request, |card| {
         card.tool = Some(tool);
         if card.decision == Decision::Running {
@@ -607,7 +643,7 @@ pub(in crate::ui) async fn handle(
                 Err(error)
                     if !matches!(card.decision, Decision::Rejected | Decision::Cancelled) =>
                 {
-                    card.error = Some(error.clone())
+                    card.error = Some(error.to_string())
                 }
                 _ => {}
             }
@@ -616,5 +652,44 @@ pub(in crate::ui) async fn handle(
     if !token.is_cancelled() {
         a.progress.set(Progress::Waiting);
         let _ = reply.send(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_previews_preserve_source_at_the_unicode_limit() {
+        let exact = "日🦀".repeat(80);
+        for source in ["", "print(42)\n", &exact] {
+            assert_eq!(source_preview(source), (source, true));
+        }
+        assert_eq!(
+            source_preview(&format!("{exact}字")),
+            (exact.as_str(), false)
+        );
+    }
+
+    #[test]
+    fn only_running_executions_need_polling() {
+        for state in [
+            "running",
+            "completed",
+            "failed",
+            "interrupted",
+            "disconnected",
+        ] {
+            let run = Run {
+                id: 2,
+                cell: CellId(4),
+                revision: 5,
+                state,
+            };
+            let status = run.status();
+            assert_eq!(status["execution_id"], 2);
+            assert_eq!(status["status"], state);
+            assert_eq!(status["poll_required"], state == "running");
+        }
     }
 }
