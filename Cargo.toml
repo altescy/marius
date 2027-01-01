@@ -6,7 +6,18 @@ edition = "2024"
 rust-version = "1.97"
 publish = false
 
+[features]
+agent-probe = ["dep:agent-client-protocol", "dep:axum", "dep:rmcp", "dep:tokio-util"]
+
+[[test]]
+name = "agent_probe"
+required-features = ["agent-probe"]
+
 [dependencies]
+agent-client-protocol = { version = "5.10", optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"], optional = true }
+rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"], optional = true }
+tokio-util = { version = "0.7", features = ["compat"], optional = true }
 anyhow = "1"
 base64 = "0.22"
 dirs = "6"
