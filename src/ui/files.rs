@@ -82,10 +82,10 @@ pub(super) struct FileState {
     origin: Stored<Option<Origin>>,
     fields: Stored<Arc<Map<String, Value>>>,
     pub path: Signal<Option<PathBuf>>,
-    revision: Signal<u64>,
+    pub revision: Signal<u64>,
     baseline: Stored<Baseline>,
     dirty: Signal<bool>,
-    busy: Signal<bool>,
+    pub busy: Signal<bool>,
 }
 
 impl FileState {

@@ -1,0 +1,453 @@
+use super::{Mode, Panel, Review, Role, Session};
+use crate::ui::{kernels, session::Row};
+use anyhow::{Context, Result, bail, ensure};
+use marius::{
+    agent::tools::*,
+    kernel::Outcome,
+    notebook::{CellId, Kind, Output},
+};
+use nsh_core::prelude::*;
+use serde_json::{Value, json};
+use std::{collections::VecDeque, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+const CELL_LIMIT: usize = 128 * 1024;
+
+pub(super) struct Run {
+    id: u64,
+    cell: CellId,
+    revision: u64,
+    state: &'static str,
+}
+
+impl Panel {
+    pub(in crate::ui) fn finish_run(self, id: u64, outcome: Option<Outcome>) {
+        self.runs.with(|runs| {
+            if let Some(run) = runs.iter_mut().find(|r| r.id == id) {
+                run.state = match outcome {
+                    Some(Outcome::Completed) => "completed",
+                    Some(Outcome::Failed) => "failed",
+                    Some(Outcome::Interrupted) => "interrupted",
+                    None => "disconnected",
+                };
+            }
+        });
+    }
+
+    fn status(self, id: u64) -> Result<Value> {
+        self.runs.with(|runs| {
+            let run = runs.iter().find(|r| r.id == id).context("Unknown execution ID")?;
+            Ok(json!({"execution_id":id,"cell_id":run.cell.0,"revision":run.revision,"status":run.state}))
+        })
+    }
+}
+
+fn row(s: Session, id: u64) -> Result<Row> {
+    s.rows
+        .with_untracked(|rows| rows.get(&CellId(id)).copied())
+        .context("Cell not found. List cells again.")
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Code => "code",
+        Kind::Markdown => "markdown",
+        Kind::Raw => "raw",
+    }
+}
+
+fn describe(s: Session, row: Row, full: bool) -> Result<Value> {
+    row.cell.with_untracked(|c| {
+        let mut value = json!({
+            "cell_id": row.id.0,
+            "kind": kind_name(c.kind),
+            "revision": c.source_revision(),
+            "index": s.index_of(row.id),
+            "execution_count": c.count,
+            "has_output": !c.outputs.is_empty(),
+            "output_stale": c.output_is_stale()
+        });
+        if full {
+            ensure!(c.source().len() <= CELL_LIMIT, "Cell is too large to share");
+            value["source"] = json!(c.source());
+        } else {
+            value["preview"] = json!(c.source().chars().take(160).collect::<String>());
+        }
+        Ok(value)
+    })
+}
+
+fn output_text(output: &Output) -> String {
+    if let Some(table) = output.table_preview() {
+        let (rows, cols) = table.dimensions();
+        let mut lines = Vec::new();
+        for i in 0..=rows.min(10) {
+            let cells = (0..cols.min(12))
+                .map(|col| {
+                    let text = if i == 0 {
+                        std::borrow::Cow::Borrowed(table.heading(col))
+                    } else {
+                        table.value(i - 1, col)
+                    };
+                    text.chars().take(64).collect::<String>()
+                })
+                .collect::<Vec<_>>();
+            lines.push(cells.join("\t"));
+        }
+        if rows > 10 || cols > 12 {
+            lines.push("… Table preview truncated".into());
+        }
+        return lines.join("\n");
+    }
+    output
+        .plain_preview(8192)
+        .unwrap_or_else(|| "[Rich output omitted]".into())
+}
+
+async fn outputs(s: Session, query: OutputPage) -> Result<Value> {
+    let row = row(s, query.cell_id)?;
+    let offset = query.offset.unwrap_or(0);
+    let limit = query.limit.unwrap_or(3).min(5);
+    let (outputs, stale, total) = row.cell.with_untracked(|c| {
+        (
+            c.outputs
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .cloned()
+                .collect::<Vec<_>>(),
+            c.output_is_stale(),
+            c.outputs.len(),
+        )
+    });
+    let blocks = blocking(move || outputs.iter().map(output_text).collect::<Vec<_>>()).await?;
+    Ok(
+        json!({"cell_id":row.id.0,"output_stale":stale,"total":total,"offset":offset,"blocks":blocks}),
+    )
+}
+
+pub(super) async fn context(s: Session, attachments: Vec<(CellId, bool)>) -> Result<String> {
+    let mut text = String::new();
+    for (id, output) in attachments {
+        let value = if output {
+            outputs(
+                s,
+                OutputPage {
+                    cell_id: id.0,
+                    offset: None,
+                    limit: None,
+                },
+            )
+            .await?
+        } else {
+            describe(s, row(s, id.0)?, true)?
+        };
+        text.push_str(&format!("\n{value}"));
+        ensure!(text.len() <= 256 * 1024, "Attachments exceed 256 KiB");
+    }
+    Ok(text)
+}
+
+fn diagnostics(s: Session, query: Diagnostics) -> Result<Value> {
+    let mut entries = Vec::new();
+    if let Some(id) = query.cell_id {
+        row(s, id)?;
+    }
+    s.rows.with_untracked(|rows| {
+        for r in rows
+            .values()
+            .filter(|r| query.cell_id.is_none_or(|id| r.id.0 == id))
+        {
+            r.diagnostics.with_untracked(|items| {
+                for d in items.iter().take(100 - entries.len()) {
+                    entries.push(json!({"cell_id":r.id.0,"line":d.range.start.line+1,
+                        "message":d.message.chars().take(512).collect::<String>()}));
+                }
+            });
+            if entries.len() == 100 {
+                break;
+            }
+        }
+    });
+    Ok(json!({"diagnostics":entries}))
+}
+
+fn destination(s: Session, after: Option<u64>) -> Result<usize> {
+    after.map_or(Ok(0), |id| {
+        s.index_of(CellId(id))
+            .map(|i| i + 1)
+            .context("Anchor cell removed")
+    })
+}
+
+fn validate(s: Session, id: u64, revision: u64) -> Result<Row> {
+    let row = row(s, id)?;
+    ensure!(
+        row.cell.with_untracked(|c| c.source_revision() == revision),
+        "Cell changed. Read it again before continuing."
+    );
+    ensure!(!s.runtime.queued(row.id), "Cell is queued or running");
+    Ok(row)
+}
+
+fn diff(old: String, new: String) -> String {
+    similar::TextDiff::configure()
+        .timeout(Duration::from_millis(150))
+        .diff_lines(&old, &new)
+        .unified_diff()
+        .context_radius(3)
+        .to_string()
+}
+
+async fn review(
+    s: Session,
+    mut card: Review,
+    required: bool,
+    reply: &mut Reply,
+    token: &CancellationToken,
+) -> Result<()> {
+    ensure!(
+        s.agent.mode.get_untracked() != Mode::ReadOnly,
+        "Notebook is read only"
+    );
+    let mode = s.agent.mode.get_untracked();
+    let version = s.file.revision.get_untracked();
+    let guard = card
+        .cell
+        .map(|id| row(s, id.0).map(|r| r.cell.with_untracked(|c| (c.kind, c.source_revision()))))
+        .transpose()?;
+    let structural = card.structural;
+    let id = card.cell;
+    if required || mode == Mode::Ask {
+        if let Some((old, new)) = card.changes.take() {
+            card.body = blocking(move || diff(old, new)).await?;
+        }
+        let answer = s.agent.confirm(card, token, reply).await;
+        ensure!(answer, "User declined the request. Do not retry.");
+    }
+    ensure!(
+        !token.is_cancelled() && !reply.is_closed() && !s.file.busy.get_untracked(),
+        "Request expired"
+    );
+    ensure!(
+        s.agent.mode.get_untracked() == mode,
+        "Notebook permissions changed"
+    );
+    if structural {
+        ensure!(
+            version == s.file.revision.get_untracked(),
+            "Notebook changed. Review again."
+        );
+    }
+    if let (Some(id), Some(guard)) = (id, guard) {
+        let r = validate(s, id.0, guard.1)?;
+        ensure!(
+            r.cell.with_untracked(|c| c.kind == guard.0),
+            "Cell type changed"
+        );
+    }
+    Ok(())
+}
+
+async fn perform(
+    s: Session,
+    op: Operation,
+    reply: &mut Reply,
+    token: &CancellationToken,
+) -> Result<Value> {
+    let a = s.agent;
+    ensure!(
+        !token.is_cancelled() && !reply.is_closed(),
+        "Request cancelled"
+    );
+    match op {
+        Operation::Notebook => {
+            return Ok(json!({"language":s.kernels.language.get_untracked(),
+            "cells":s.len(),"selected_cell_id":s.current().id.0,"kernel_status":s.runtime.status()}));
+        }
+        Operation::List(page) => {
+            let cells = s.rows.with_untracked(|rows| {
+                rows.values()
+                    .skip(page.offset.unwrap_or(0))
+                    .take(page.limit.unwrap_or(30).min(100))
+                    .map(|r| describe(s, *r, false))
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            return Ok(json!({"total":s.len(),"cells":cells}));
+        }
+        Operation::Read(query) => return describe(s, row(s, query.cell_id)?, true),
+        Operation::Diagnostics(query) => return diagnostics(s, query),
+        Operation::Output(query) => {
+            let id = CellId(query.cell_id);
+            let data = outputs(s, query).await?;
+            let card = Review::new(
+                s,
+                Some(id),
+                "Share output from",
+                "Share",
+                data["blocks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            let answer = a.confirm(card, token, reply).await;
+            ensure!(
+                answer && s.index_of(id).is_some(),
+                "Output sharing declined"
+            );
+            return Ok(data);
+        }
+        Operation::Status(id) => return a.status(id),
+        Operation::Edit(edit) => {
+            let r = validate(s, edit.cell_id, edit.revision)?;
+            let old = r.cell.with_untracked(|c| c.shared_source());
+            ensure!(
+                old.len().max(edit.source.len()) <= CELL_LIMIT,
+                "Cell too large"
+            );
+            if *old == edit.source {
+                return Ok(json!({"status":"unchanged","revision":edit.revision}));
+            }
+            let mut card = Review::new(s, Some(r.id), "Edit", "Accept", String::new());
+            card.changes = Some((old.as_ref().clone(), edit.source.clone()));
+            review(s, card, false, reply, token).await?;
+            s.replace_source(r, &edit.source);
+            a.push(Role::Activity, "Edited cell");
+            return Ok(
+                json!({"status":"applied","cell_id":r.id.0,"revision":r.cell.with_untracked(|c|c.source_revision())}),
+            );
+        }
+        Operation::Insert(insert) => {
+            ensure!(insert.source.len() <= CELL_LIMIT, "Cell too large");
+            let index = destination(s, insert.after)?;
+            let kind = match insert.kind {
+                CellKind::Code => Kind::Code,
+                CellKind::Markdown => Kind::Markdown,
+                CellKind::Raw => Kind::Raw,
+            };
+            let mut card = Review::new(
+                s,
+                None,
+                &format!("Insert {} cell at {}", kind_name(kind), index + 1),
+                "Insert",
+                insert.source.clone(),
+            );
+            card.structural = true;
+            review(s, card, false, reply, token).await?;
+            let id = s.insert_source(index, kind, insert.source, false);
+            a.push(Role::Activity, &format!("Inserted cell {}", index + 1));
+            return Ok(json!({"status":"applied","cell_id":id.0,"revision":0}));
+        }
+        Operation::Delete(cell) => {
+            let r = validate(s, cell.cell_id, cell.revision)?;
+            let mut card = Review::new(
+                s,
+                Some(r.id),
+                "Delete",
+                "Delete",
+                r.cell.with_untracked(|c| c.source().to_owned()),
+            );
+            card.structural = true;
+            review(s, card, true, reply, token).await?;
+            s.remove_row(s.index_of(r.id).context("Cell removed")?);
+            a.push(Role::Activity, "Deleted cell");
+        }
+        Operation::Move(change) => {
+            let r = row(s, change.cell_id)?;
+            let from = s.index_of(r.id).context("Cell removed")?;
+            let dest = destination(s, change.after)?;
+            let to = dest - usize::from(dest > from);
+            let mut card = Review::new(
+                s,
+                Some(r.id),
+                "Move",
+                "Move",
+                format!("Move to position {}", to + 1),
+            );
+            card.structural = true;
+            review(s, card, false, reply, token).await?;
+            s.move_row(from, to, true);
+            a.push(Role::Activity, "Moved cell");
+        }
+        Operation::Run(cell) => {
+            let r = validate(s, cell.cell_id, cell.revision)?;
+            ensure!(s.agent_run_available(), "Kernel is busy");
+            let generation = (s.runtime.generation(), s.kernels.selection.get());
+            let directory = s.file.directory();
+            let mut target = s.target().context("Choose a kernel in Marius first")?;
+            if let Some(dir) = s.runtime.directory.get_untracked() {
+                match &mut target {
+                    marius::kernel::Target::Python(p) => p.directory = dir,
+                    marius::kernel::Target::Installed(_, d) => *d = dir,
+                    _ => {}
+                }
+            }
+            let source = r
+                .cell
+                .with_untracked(|c| (c.kind == Kind::Code).then(|| c.shared_source()))
+                .context("Only code cells can run")?;
+            ensure!(
+                !source.trim().is_empty() && source.len() <= CELL_LIMIT,
+                "Empty or oversized cell"
+            );
+            let body = format!("{}\n\n{}", kernels::confirmation(&target).1, source);
+            review(
+                s,
+                Review::new(s, Some(r.id), "Run", "Run once", body),
+                true,
+                reply,
+                token,
+            )
+            .await?;
+            ensure!(
+                directory == s.file.directory()
+                    && generation == (s.runtime.generation(), s.kernels.selection.get()),
+                "Kernel changed"
+            );
+            let id = a.next_id();
+            if !s.run_approved(r, id) {
+                bail!("Kernel unavailable");
+            }
+            a.runs.with(|runs: &mut VecDeque<Run>| {
+                runs.push_back(Run {
+                    id,
+                    cell: r.id,
+                    revision: cell.revision,
+                    state: "running",
+                });
+                if runs.len() > 32 {
+                    runs.pop_front();
+                }
+            });
+            a.push(Role::Activity, "Submitted cell to kernel");
+            for _ in 0..40 {
+                if token.is_cancelled() || reply.is_closed() {
+                    bail!("Stopped waiting for kernel");
+                }
+                if a.status(id)?["status"] != "running" {
+                    break;
+                }
+                timer(Duration::from_millis(100)).await;
+            }
+            return a.status(id);
+        }
+    }
+    Ok(json!({"status":"applied"}))
+}
+
+pub(in crate::ui) async fn handle(
+    s: Session,
+    op: Operation,
+    mut reply: Reply,
+    token: CancellationToken,
+) {
+    let result = perform(s, op, &mut reply, &token)
+        .await
+        .map_err(|e| e.to_string());
+    if !token.is_cancelled() {
+        let _ = reply.send(result);
+    }
+}

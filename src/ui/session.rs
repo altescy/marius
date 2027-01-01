@@ -98,6 +98,7 @@ pub(super) struct Session {
     pub recent_commands: Stored<Vec<SharedString>>,
     pub server_open: Signal<bool>,
     pub widgets: super::widgets::Widgets,
+    pub agent: super::agent::Panel,
     pub assist: super::assistance::Assistance,
 }
 
@@ -136,6 +137,7 @@ impl Session {
             recent_commands: stored(Vec::new()),
             server_open: signal(false),
             widgets: super::widgets::Widgets::new(),
+            agent: super::agent::Panel::new(),
             assist: super::assistance::Assistance::new(),
         };
         session.bind_keys();

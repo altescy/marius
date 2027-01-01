@@ -149,6 +149,18 @@ impl CellMenu {
             })
         };
         vec![
+            MenuItem::submenu(
+                "Agent",
+                [
+                    item("Ask about cell…", |s| s.ask_agent("", false)),
+                    item("Explain cell", |s| s.ask_agent("Explain this cell.", false)),
+                    item("Edit cell…", |s| s.ask_agent("Edit this cell to ", false)),
+                    item("Fix error", |s| {
+                        s.ask_agent("Fix the error in this cell.", true)
+                    }),
+                    item("Add output to agent", |s| s.ask_agent("", true)),
+                ],
+            ),
             item("Run above", |s| s.run_range(RunRange::Above)).disabled(!self.run_above),
             item("Run below", |s| s.run_range(RunRange::Below)).disabled(!self.run_below),
             MenuItem::separator(),
@@ -312,6 +324,36 @@ pub(super) fn header(s: Session) -> impl IntoElement {
                 .child(Icon::Restart.draw(19.0, theme::TEXT)),
         )
         .child(divider())
+        .child(
+            control("agent", "Toggle agent panel", move || s.toggle_agent())
+                .w(auto())
+                .px(px(9.0))
+                .bg(move || {
+                    if s.agent.open.get() {
+                        theme::SELECTION
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .child(
+                    text(move || {
+                        if s.agent.waiting.get() {
+                            "Agent •"
+                        } else {
+                            "Agent"
+                        }
+                    })
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(move || {
+                        if s.agent.waiting.get() {
+                            theme::WARNING
+                        } else {
+                            theme::ACCENT
+                        }
+                    }),
+                ),
+        )
         .child(
             control("commands", "Search commands", move || s.show_palette())
                 .w(auto())

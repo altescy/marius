@@ -62,6 +62,7 @@ struct Submission {
     cell: CellId,
     code: Arc<String>,
     progress: Option<(usize, usize)>,
+    agent_run: Option<u64>,
 }
 
 fn executable(cell: &Cell) -> bool {
@@ -75,6 +76,7 @@ impl Submission {
                 cell: row.id,
                 code: cell.shared_source(),
                 progress: None,
+                agent_run: None,
             })
         })
     }
@@ -197,7 +199,42 @@ impl Runtime {
 }
 
 impl Session {
+    pub fn agent_run_available(self) -> bool {
+        matches!(
+            self.runtime.phase.get_untracked(),
+            Phase::Disconnected | Phase::Idle
+        ) && self.runtime.submitted.with(VecDeque::is_empty)
+            && !self.kernels.creating.get_untracked()
+    }
+
+    // Only submit an approved snapshot to an empty queue. Never move the caret or
+    // grant the agent a way to run code outside the notebook.
+    pub fn run_approved(self, row: Row, run: u64) -> bool {
+        if !self.agent_run_available() {
+            return false;
+        }
+        let Some(mut entry) = Submission::snapshot(row) else {
+            return false;
+        };
+        if !self.runtime.connected() {
+            let Some(target) = self.target() else {
+                return false;
+            };
+            self.connect(target);
+        }
+        entry.agent_run = Some(run);
+        self.runtime.submitted.update(|q| q.push_back(entry));
+        self.dispatch_next()
+    }
+
     pub fn reset_kernel(self) {
+        if let Some(id) = self
+            .runtime
+            .submitted
+            .with_untracked(|q| q.front().and_then(|e| e.agent_run))
+        {
+            self.agent.finish_run(id, None);
+        }
         let rt = self.runtime;
         rt.generation.with(|n| *n += 1);
         rt.client.replace(None);
@@ -539,6 +576,9 @@ impl Session {
                     if let Some(entry) = queue.pop_front() {
                         debug_assert_eq!(entry.cell, id);
                         completed = Some(outcome);
+                        if let Some(id) = entry.agent_run {
+                            self.agent.finish_run(id, Some(outcome));
+                        }
                         if entry.progress.is_some() && outcome != Outcome::Completed {
                             // Keep any individual runs queued after the batch.
                             queue.retain(|next| next.progress.is_none());

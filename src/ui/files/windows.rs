@@ -127,8 +127,12 @@ impl Windows {
     }
 
     fn editable(self) -> Option<Session> {
-        self.focused()
-            .filter(|s| s.palette.get().is_none() && !s.server_open.get())
+        self.focused().filter(|s| {
+            s.palette.get().is_none()
+                && !s.server_open.get()
+                && !s.agent.focused.get()
+                && !s.agent.custom.get()
+        })
     }
 
     pub fn register(self, window: WindowRef, session: Session) {
@@ -244,6 +248,7 @@ impl Windows {
                     !s.file.busy.get_untracked()
                         && !s.file.dirty()
                         && s.is_blank()
+                        && !s.agent.active()
                         && !s.runtime.connected()
                         && !s.runtime.changing_connection()
                         && !s.kernels.creating.get_untracked()
@@ -374,6 +379,9 @@ async fn finish(books: &[(WindowRef, Session)]) -> bool {
             })
     };
     if !changed() {
+        for (_, s) in books {
+            s.agent.disconnect();
+        }
         futures_util::future::join_all(books.iter().map(|(_, s)| s.close_connection())).await;
         if !changed() && !books.iter().any(|(_, s)| s.runtime.connected()) {
             return true;

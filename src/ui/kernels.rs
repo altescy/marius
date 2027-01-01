@@ -69,6 +69,7 @@ impl Choice {
 #[derive(Clone, Copy)]
 pub(super) struct Kernels {
     choice: Stored<Option<Choice>>,
+    pub selection: Stored<u64>,
     catalog: Stored<Catalog>,
     explicit: Stored<bool>,
     label: Signal<String>,
@@ -81,6 +82,7 @@ impl Kernels {
     pub fn new() -> Self {
         Self {
             choice: stored(None),
+            selection: stored(0),
             catalog: stored(Catalog::default()),
             explicit: stored(false),
             label: signal("Choose kernel".into()),
@@ -122,6 +124,7 @@ impl Kernels {
                 .to_owned(),
         );
         self.explicit.replace(explicit);
+        self.selection.with(|n| *n += 1);
         self.choice.replace(choice);
     }
     pub fn remember(self, path: PathBuf) {

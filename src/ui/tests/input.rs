@@ -980,3 +980,29 @@ fn palette_filters_and_restores_the_active_editor() {
     app.wait_for_gone("id:palette", Duration::from_secs(1))
         .unwrap();
 }
+
+#[test]
+fn agent_composer_owns_return_and_keeps_the_unsent_draft() {
+    let mut app = launch(crate::root());
+    app.press_key("mod+shift+a").unwrap();
+    app.wait_for("id:agent-input").unwrap();
+    let layout = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+    let cell = layout("id:cell-1");
+    assert!(cell.origin.x + cell.size.width <= layout("id:agent-panel").origin.x);
+    app.type_text("id:agent-input", "work").unwrap();
+    app.press_key("shift+enter").unwrap();
+    assert!(app.shows("Cell 1 of 1"));
+    app.compose("id:agent-input", "仮名").unwrap();
+    app.press_key("enter").unwrap();
+    assert_eq!(app.screen().count("id:agent-send").unwrap(), 1);
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:agent-panel", Duration::from_secs(1))
+        .unwrap();
+    app.press("id:agent").unwrap();
+    app.wait_for("id:agent-send").unwrap();
+    app.press("id:agent-attach").unwrap();
+    app.wait_for("id:agent-attachment").unwrap();
+    app.press("id:agent-attachment").unwrap();
+    app.wait_for_gone("id:agent-attachment", Duration::from_secs(1))
+        .unwrap();
+}

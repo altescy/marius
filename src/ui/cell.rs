@@ -85,7 +85,9 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
                         .rounded(px(CELL_RADIUS))
                         .border_1()
                         .border_color(move || {
-                            if selected.get() && session.editing.get() {
+                            if session.agent.pending.get() == Some(row.id) {
+                                theme::WARNING
+                            } else if selected.get() && session.editing.get() {
                                 theme::ACCENT
                             } else {
                                 AdaptiveColor::TRANSPARENT
