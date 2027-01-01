@@ -83,8 +83,9 @@ done
 This test drives the headless notebook panel with the real agent process,
 the production ACP and MCP implementation and a local Python kernel. It
 opens the model picker with an unsent draft, selects a model, then sends
-the request. The scripted model reads and edits the first cell. After the
-test grants session permission, the kernel runs two cells with a single
-review. The test checks that the second cell uses the first cell's value
-and its approved output reaches the conversation. It then revokes auto-run.
+the request. The scripted model reads and edits the first cell. One case
+grants session permission on the first run card. The other grants it from
+the composer before sending. Both check that the second cell uses the first
+cell's value, its approved output reaches the conversation and each tool
+has one history card. They then revoke auto-run.
 Model reasoning and provider sign-in are outside this test.

@@ -42,7 +42,7 @@ impl Mode {
 }
 
 impl Panel {
-    fn agents(self) {
+    fn agents(self, s: Session) {
         self.custom.set(false);
         let settings = self.settings.get_untracked();
         let mut items = Vec::new();
@@ -59,7 +59,8 @@ impl Panel {
                     .checked(program == settings.selected)
                     .on_select(move || {
                         if self.settings.get_untracked().selected != program {
-                            self.configure(program.clone());
+                            let next = program.clone();
+                            self.confirm_clear(s, true, move || self.configure(next));
                         }
                     }),
             );
@@ -75,7 +76,7 @@ impl Panel {
         drop(desktop::popup_menu(items));
     }
 
-    fn permissions(self) {
+    fn permissions(self, s: Session) {
         let mut items = [Mode::ReadOnly, Mode::Ask, Mode::AutoEdit]
             .into_iter()
             .map(|mode| {
@@ -89,12 +90,17 @@ impl Panel {
                     })
             })
             .collect::<Vec<_>>();
+        items.push(MenuItem::separator());
+        if self.auto_run.get_untracked().is_some() {
+            items.push(MenuItem::new("Stop auto-run").on_select(move || self.revoke_auto_run()));
+        } else {
+            items.push(
+                MenuItem::new("Allow auto-run…")
+                    .disabled(self.mode.get_untracked() == Mode::ReadOnly)
+                    .on_select(move || s.request_auto_run()),
+            );
+        }
         if self.phase.get_untracked() != Phase::Offline {
-            items.push(MenuItem::separator());
-            if self.auto_run.get_untracked().is_some() {
-                items
-                    .push(MenuItem::new("Stop auto-run").on_select(move || self.revoke_auto_run()));
-            }
             items.push(
                 MenuItem::new("Share output previews")
                     .checked(self.share_outputs.get_untracked())
@@ -199,7 +205,7 @@ fn custom(s: Session) -> impl IntoElement {
                     return;
                 }
             };
-        if is_custom {
+        let switch = if is_custom {
             let path = std::path::PathBuf::from(path.get_untracked().trim());
             if !path.is_absolute() {
                 error.set("Enter the full executable path.".into());
@@ -209,20 +215,36 @@ fn custom(s: Session) -> impl IntoElement {
                 path,
                 args: options.args.clone(),
             };
-            if a.settings.get_untracked().selected != program {
+            (a.settings.get_untracked().selected != program).then_some(program)
+        } else {
+            None
+        };
+        let switching = switch.is_some();
+        let save = move || {
+            if let Some(program) = switch {
                 a.configure(program);
             }
+            if a.phase.get_untracked() == Phase::Offline
+                && options != a.settings.get_untracked().options()
+            {
+                a.revoke_auto_run();
+            }
+            a.settings.update(|settings| settings.set_options(options));
+            let saved = a.settings.get_untracked();
+            s.owner.run(|| {
+                spawn(async move {
+                    if !matches!(blocking(move || saved.save()).await, Ok(Ok(()))) {
+                        a.push(Role::Notice, "Could not save agent settings.");
+                    }
+                })
+            });
+            a.custom.set(false);
+        };
+        if switching {
+            a.confirm_clear(s, true, save);
+        } else {
+            save();
         }
-        a.settings.update(|settings| settings.set_options(options));
-        let saved = a.settings.get_untracked();
-        s.owner.run(|| {
-            spawn(async move {
-                if !matches!(blocking(move || saved.save()).await, Ok(Ok(()))) {
-                    a.push(Role::Notice, "Could not save agent settings.");
-                }
-            })
-        });
-        a.custom.set(false);
     };
     let mut form = view()
         .gap(px(13.))
@@ -300,6 +322,57 @@ fn message(s: Session, m: Message) -> View {
     }
 }
 
+impl Review {
+    fn running(&self) -> bool {
+        self.decision == Decision::Running || self.execution == Some("Running")
+    }
+}
+
+fn spinner() -> View {
+    view()
+        .test_id("agent-spinner")
+        .size(px(14.))
+        .when(!nsh_core::element::reduce_motion(), |v| v.animate_spin())
+        .child(Icon::Running.draw(14., theme::ACCENT))
+}
+
+fn progress(a: Panel) -> impl IntoElement {
+    let label = computed(move || match a.phase.get() {
+        Phase::Connecting => "Connecting…",
+        Phase::Preparing => "Preparing message…",
+        Phase::Configuring => "Switching model…",
+        Phase::Stopping => "Stopping…",
+        Phase::Working if !a.waiting.get() => match a.progress.get() {
+            Progress::Waiting => "Waiting for reply…",
+            Progress::Responding => "Responding…",
+            Progress::Thinking => "Thinking…",
+            Progress::Tools => {
+                let spinning = a.messages.with(|m| {
+                    matches!(m.last().map(|m| &m.role), Some(Role::Activity(card)) if card.running())
+                });
+                if spinning { "" } else { "Using tools…" }
+            }
+        },
+        _ => "",
+    });
+    when(
+        move || !label.get().is_empty(),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(7.))
+                .p(px(4.))
+                .child(spinner())
+                .child(
+                    text(move || label.get())
+                        .text_size(px(12.))
+                        .text_color(theme::TEXT_SECONDARY),
+                )
+        },
+    )
+}
+
 fn messages(s: Session) -> impl IntoElement {
     let a = s.agent;
     let entries = each(
@@ -310,7 +383,11 @@ fn messages(s: Session) -> impl IntoElement {
             dynamic(move || msg.get().map(|m| message(s, m)))
         },
     );
-    let content = view().p(px(12.)).gap(px(8.)).child(entries);
+    let content = view()
+        .p(px(12.))
+        .gap(px(8.))
+        .child(entries)
+        .child(progress(a));
     scroll()
         .test_id("agent-chat")
         .flex_1()
@@ -331,8 +408,18 @@ fn review(s: Session, card: Arc<Review>) -> View {
         Decision::Automatic => ("Auto", Icon::Complete, theme::ACCENT),
         Decision::Rejected => ("Rejected", Icon::Close, theme::TEXT_SECONDARY),
         Decision::Cancelled => ("Cancelled", Icon::Interrupted, theme::TEXT_SECONDARY),
-        Decision::Completed => ("", Icon::Notebook, theme::TEXT_SECONDARY),
-        Decision::Invoked => ("", Icon::Kernel, theme::TEXT_SECONDARY),
+        Decision::Queued => ("Queued", Icon::Waiting, theme::TEXT_SECONDARY),
+        Decision::Running => ("Running", Icon::Running, theme::ACCENT),
+        Decision::Completed => (
+            if card.error.is_some() {
+                ""
+            } else {
+                "Completed"
+            },
+            Icon::Notebook,
+            theme::TEXT_SECONDARY,
+        ),
+        Decision::Invoked => ("Called", Icon::Kernel, theme::TEXT_SECONDARY),
     };
     let mut label = status.to_owned();
     if let Some(state) = card.execution {
@@ -356,7 +443,11 @@ fn review(s: Session, card: Arc<Review>) -> View {
     .gap(px(6.))
     .px(px(7.))
     .h(px(30.))
-    .child(icon.draw(14., tint))
+    .child(if card.running() {
+        spinner()
+    } else {
+        view().child(icon.draw(14., tint))
+    })
     .child(
         text(card.title.clone())
             .flex_1()
@@ -378,27 +469,63 @@ fn review(s: Session, card: Arc<Review>) -> View {
     let body = when(
         move || expanded.get(),
         move || {
-            let mut content = view().px(px(9.)).py(px(6.)).gap(px(6.));
-            if let Some(error) = &details.error {
-                content = content.child(
-                    text(error.clone())
-                        .text_size(px(12.))
-                        .text_color(theme::ERROR),
-                );
+            let raw = signal(false);
+            let mut section = view();
+            if details.raw.is_some() {
+                section = section.child(view().flex_row().justify_end().child(button(
+                    "agent-raw",
+                    move || if raw.get() { "Preview" } else { "JSON" },
+                    move || raw.update(|v| *v = !*v),
+                )));
             }
-            if !details.body.is_empty() {
-                content = content.child(
-                    text(details.body.clone())
-                        .text_color(theme::TEXT)
-                        .font_family("monospace")
-                        .text_size(px(12.))
-                        .selectable(true),
-                );
-            }
-            scroll()
-                .test_id("agent-detail-body")
-                .max_h(px(190.))
-                .child(content)
+            let details = details.clone();
+            section.child(
+                scroll()
+                    .test_id("agent-detail-body")
+                    .max_h(px(190.))
+                    .child(dynamic(move || {
+                        let mut content = view().px(px(9.)).py(px(6.)).gap(px(6.));
+                        if let Some(error) = &details.error {
+                            content = content.child(
+                                text(error.clone())
+                                    .text_size(px(12.))
+                                    .text_color(theme::ERROR),
+                            );
+                        }
+                        let body = if raw.get() {
+                            details.raw.as_deref().unwrap_or_default()
+                        } else {
+                            for (name, value) in &details.rows {
+                                content = content.child(
+                                    view()
+                                        .gap(px(2.))
+                                        .child(
+                                            text(name.clone())
+                                                .text_size(px(11.))
+                                                .text_color(theme::TEXT_SECONDARY),
+                                        )
+                                        .child(
+                                            text(value.clone())
+                                                .text_size(px(12.))
+                                                .text_color(theme::TEXT)
+                                                .selectable(true),
+                                        ),
+                                );
+                            }
+                            &details.body
+                        };
+                        if !body.is_empty() {
+                            content = content.child(
+                                text(body.to_owned())
+                                    .text_color(theme::TEXT)
+                                    .font_family("monospace")
+                                    .text_size(px(12.))
+                                    .selectable(true),
+                            );
+                        }
+                        content
+                    })),
+            )
         },
     );
     let mut item = view()
@@ -705,7 +832,7 @@ fn composer(s: Session) -> impl IntoElement {
                         )
                         .child(
                             control("agent-mode", "Notebook permissions", move || {
-                                a.permissions()
+                                a.permissions(s)
                             })
                             .gap(px(4.))
                             .w(auto())
@@ -744,7 +871,7 @@ fn panel(s: Session) -> View {
                 .border_color(theme::BORDER)
                 .child(status(a))
                 .child(
-                    control("agent-select", "Select agent", move || a.agents())
+                    control("agent-select", "Select agent", move || a.agents(s))
                         .w(auto())
                         .max_w(px(170.0))
                         .px(px(6.0))
@@ -764,8 +891,10 @@ fn panel(s: Session) -> View {
                     .child(Icon::Settings.draw(17., theme::TEXT)),
                 )
                 .child(
-                    control("agent-new", "New conversation", move || a.reset())
-                        .child(Icon::Plus.draw(18.0, theme::TEXT)),
+                    control("agent-clear", "Clear conversation", move || {
+                        a.confirm_clear(s, false, move || a.reset())
+                    })
+                    .child(Icon::Trash.draw(17.0, theme::TEXT_SECONDARY)),
                 ),
         )
         .child(

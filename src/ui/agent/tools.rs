@@ -1,4 +1,4 @@
-use super::{Decision, Mode, Panel, Review, Role, Session};
+use super::{Decision, Mode, Panel, Progress, Review, Session};
 use crate::ui::{kernels, session::Row};
 use anyhow::{Context, Result, bail, ensure};
 use marius::{
@@ -31,6 +31,69 @@ impl RunScope {
             selection: s.kernels.selection.get(),
             directory: s.file.directory(),
         }
+    }
+}
+
+impl Session {
+    fn agent_target(self) -> Option<marius::kernel::Target> {
+        let mut target = self.target()?;
+        if let Some(dir) = self.runtime.directory.get_untracked() {
+            match &mut target {
+                marius::kernel::Target::Python(p) => p.directory = dir,
+                marius::kernel::Target::Installed(_, d) => *d = dir,
+                _ => {}
+            }
+        }
+        Some(target)
+    }
+
+    pub(super) fn request_auto_run(self) {
+        let a = self.agent;
+        if a.mode.get_untracked() == Mode::ReadOnly {
+            return;
+        }
+        let Some(target) = self.agent_target() else {
+            self.environment_menu();
+            return;
+        };
+        let scope = RunScope::current(self);
+        let settings = a.settings.get_untracked();
+        let description = format!(
+            "{}\n\n{} can run any code cell on this kernel without further prompts, including cells it edits. Permission ends when you disconnect or change kernels.",
+            kernels::confirmation(&target).1,
+            settings.selected.name()
+        );
+        self.owner.run(|| {
+            spawn(async move {
+                let answer = nsh_base::alert_dialog()
+                    .title("Allow auto-run for this session?")
+                    .description(description)
+                    .cancel("cancel", "Cancel")
+                    .action("allow", "Allow auto-run")
+                    .show()
+                    .await;
+                if matches!(answer, Ok(r) if r.action.as_deref() == Some("allow"))
+                    && a.mode.get_untracked() != Mode::ReadOnly
+                    && settings == a.settings.get_untracked()
+                    && scope == RunScope::current(self)
+                {
+                    a.auto_run.set(Some(scope));
+                }
+            })
+        });
+    }
+
+    pub(in crate::ui) fn auto_run_allowed(self) -> bool {
+        self.agent.mode.get_untracked() != Mode::ReadOnly
+            && self.agent.auto_run.with_untracked(|grant| {
+                grant
+                    .as_ref()
+                    .is_some_and(|scope| *scope == RunScope::current(self))
+            })
+    }
+
+    pub(in crate::ui) fn bind_auto_run(self) {
+        self.agent.auto_run.set(Some(RunScope::current(self)));
     }
 }
 
@@ -245,7 +308,6 @@ async fn review(
         s.agent.mode.get_untracked() != Mode::ReadOnly,
         "Notebook is read only"
     );
-    let mode = s.agent.mode.get_untracked();
     let version = s.file.revision.get_untracked();
     let guard = card
         .cell
@@ -260,15 +322,14 @@ async fn review(
         !token.is_cancelled() && !reply.is_closed(),
         "Request expired"
     );
+    let mode = s.agent.mode.get_untracked();
+    ensure!(mode != Mode::ReadOnly, "Notebook permissions changed");
     let automatic = match policy {
         Policy::Delete => false,
         Policy::Edit => mode == Mode::AutoEdit,
         Policy::Run => {
             card.offer_auto_run = true;
-            s.runtime.connected()
-                && s.agent
-                    .auto_run
-                    .with_untracked(|grant| grant.as_ref() == Some(&RunScope::current(s)))
+            s.auto_run_allowed()
         }
     };
     let decision = if automatic {
@@ -288,7 +349,7 @@ async fn review(
         "Request expired"
     );
     ensure!(
-        s.agent.mode.get_untracked() == mode,
+        s.agent.mode.get_untracked() != Mode::ReadOnly,
         "Notebook permissions changed"
     );
     if structural {
@@ -444,14 +505,9 @@ async fn perform(
             let r = validate(s, cell.cell_id, cell.revision)?;
             ensure!(s.agent_run_available(), "Kernel is busy");
             let scope = RunScope::current(s);
-            let mut target = s.target().context("Choose a kernel in Marius first")?;
-            if let Some(dir) = s.runtime.directory.get_untracked() {
-                match &mut target {
-                    marius::kernel::Target::Python(p) => p.directory = dir,
-                    marius::kernel::Target::Installed(_, d) => *d = dir,
-                    _ => {}
-                }
-            }
+            let target = s
+                .agent_target()
+                .context("Choose a kernel in Marius first")?;
             let source = r
                 .cell
                 .with_untracked(|c| (c.kind == Kind::Code).then(|| c.shared_source()))
@@ -475,7 +531,7 @@ async fn perform(
                 bail!("Kernel unavailable");
             }
             if decision == Decision::AllowSession {
-                a.auto_run.set(Some(RunScope::current(s)));
+                s.bind_auto_run();
             }
             a.update_card(id, |card| card.execution = Some("Running"));
             a.runs.with(|runs: &mut VecDeque<Run>| {
@@ -525,39 +581,39 @@ pub(in crate::ui) async fn handle(
         Operation::Run(q) => ("Run", Some(q.cell_id)),
         Operation::Status(_) => ("Execution status", None),
     };
+    if token.is_cancelled() || reply.is_closed() {
+        return;
+    }
+    a.progress.set(Progress::Tools);
+    a.record(
+        Review::new(s, request, cell.map(CellId), title, "", String::new()),
+        Decision::Running,
+    );
     let result = perform(s, request, op, &mut reply, &token)
         .await
         .map_err(|e| e.to_string());
-    if !token.is_cancelled() {
-        let recorded = if let Err(error) = &result {
-            a.update_card(request, |card| {
-                if !matches!(card.decision, Decision::Rejected | Decision::Cancelled) {
-                    card.error = Some(error.clone());
-                }
-            })
-        } else {
-            a.messages.with_untracked(|messages| {
-                messages
-                    .iter()
-                    .rev()
-                    .any(|m| matches!(&m.role, Role::Activity(card) if card.id == request))
-            })
-        };
-        if !recorded {
-            let body = result
-                .as_ref()
-                .map(|data| {
-                    if let Some(source) = data["source"].as_str() {
-                        source.chars().take(4096).collect()
-                    } else {
-                        format!("{data:#}").chars().take(4096).collect()
-                    }
-                })
-                .unwrap_or_default();
-            let mut card = Review::new(s, request, cell.map(CellId), title, "", body);
-            card.error = result.as_ref().err().cloned();
-            a.record(card, Decision::Completed);
+    a.update_card(request, |card| {
+        if card.decision == Decision::Running {
+            card.decision = if token.is_cancelled() {
+                Decision::Cancelled
+            } else {
+                Decision::Completed
+            };
         }
+        if !token.is_cancelled() {
+            match &result {
+                Ok(data) => super::details::result(s, card, data),
+                Err(error)
+                    if !matches!(card.decision, Decision::Rejected | Decision::Cancelled) =>
+                {
+                    card.error = Some(error.clone())
+                }
+                _ => {}
+            }
+        }
+    });
+    if !token.is_cancelled() {
+        a.progress.set(Progress::Waiting);
         let _ = reply.send(result);
     }
 }

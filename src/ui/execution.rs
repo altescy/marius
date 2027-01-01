@@ -478,8 +478,16 @@ impl Session {
     }
 
     fn connect(self, launch: Target) {
+        // An initial launch binds a pre-approved target to its new kernel generation.
+        // reset_kernel revokes the grant before any subsequent restart.
+        let approved = self.auto_run_allowed();
         let rt = self.runtime;
         rt.generation.with(|n| *n += 1);
+        if approved {
+            self.bind_auto_run();
+        } else {
+            self.agent.revoke_auto_run();
+        }
         let generation = rt.generation.get();
         rt.directory.set(match &launch {
             Target::Python(python) => Some(python.directory.clone()),

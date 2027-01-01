@@ -6,6 +6,7 @@ use nsh_core::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Icon {
     Agent,
+    Trash,
     Settings,
     Send,
     Connect,
@@ -55,6 +56,7 @@ impl Icon {
 
     fn source(self) -> ImageSrc {
         let path = match self {
+            Self::Trash => "M3 6h18M9 6V3h6v3M5 6l1 13q0 2 2 2h8q2 0 2-2l1-13M10 10v7m4-7v7",
             Self::Agent => {
                 "M10 3c1 6 2 7 8 8-6 1-7 2-8 9-1-7-2-8-8-9 6-1 7-2 8-8ZM19 2v5m-2.5-2.5h5M19 16v5m-2.5-2.5h5"
             }

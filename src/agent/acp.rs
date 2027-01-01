@@ -1,4 +1,4 @@
-use super::{Command, Event, Events, Models};
+use super::{Command, Event, Events, Models, ToolState};
 use agent_client_protocol::{
     self as acp, ByteStreams, Client, schema::ProtocolVersion, v1::schema::*,
 };
@@ -56,6 +56,8 @@ struct Call {
     name: Option<String>,
     input: Option<serde_json::Value>,
     mcp: bool,
+    status: ToolCallStatus,
+    output: Option<serde_json::Value>,
 }
 
 fn notebook_tool(name: &str) -> bool {
@@ -75,7 +77,62 @@ fn notebook_tool(name: &str) -> bool {
     )
 }
 
+// Bound chat history independently of the full inputs used for permission checks.
+fn bounded(data: &serde_json::Value) -> serde_json::Value {
+    let mut buf = [0u8; 16384];
+    if serde_json::to_writer(&mut buf[..], data).is_ok() {
+        data.clone()
+    } else {
+        serde_json::Value::String("Large payload omitted".into())
+    }
+}
+
+fn tool_result(
+    raw: Option<serde_json::Value>,
+    content: Vec<ToolCallContent>,
+) -> Option<serde_json::Value> {
+    if let Some(value) = raw {
+        return Some(bounded(&value));
+    }
+    let mut text = String::new();
+    for block in content {
+        if let ToolCallContent::Content(item) = block
+            && let ContentBlock::Text(part) = item.content
+        {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&part.text);
+            if text.len() > 16384 {
+                break;
+            }
+        }
+    }
+    (!text.is_empty()).then(|| bounded(&serde_json::Value::String(text)))
+}
+
 impl Call {
+    fn activity(&self, id: &ToolCallId) -> Event {
+        let state = match self.status {
+            ToolCallStatus::Pending => ToolState::Queued,
+            ToolCallStatus::Completed => ToolState::Completed,
+            ToolCallStatus::Failed => ToolState::Failed,
+            _ => ToolState::Running,
+        };
+        let notebook = self.notebook();
+        Event::Activity {
+            id: id.0.to_string(),
+            title: self.title.chars().take(256).collect(),
+            state,
+            notebook,
+            input: if notebook {
+                None
+            } else {
+                self.input.as_ref().map(bounded)
+            },
+            output: if notebook { None } else { self.output.clone() },
+        }
+    }
     // Never use the human-readable title alone to grant permission.
     fn notebook(&self) -> bool {
         if self.mcp
@@ -224,37 +281,36 @@ pub(super) async fn run(
                             updates.send(Event::Text(block.text)).await;
                         }
                     }
+                    SessionUpdate::AgentThoughtChunk(_) if updates.active().is_some() => {
+                        updates.send(Event::Thinking).await;
+                    }
                     SessionUpdate::ToolCall(call) if updates.active().is_some() => {
                         let info = Call {
                             title: call.title,
                             name: call.name,
                             input: call.raw_input,
+                            output: tool_result(call.raw_output, call.content),
+                            status: call.status,
                             mcp: call.meta.as_ref().is_some_and(|meta| {
                                 meta.get("is_mcp_tool_call").and_then(|v| v.as_bool()) == Some(true)
                             }),
                         };
-                        let external = (!info.notebook()).then(|| Event::Activity {
-                            title: info.title.clone(),
-                            details: info
-                                .input
-                                .as_ref()
-                                .map(|input| input.to_string().chars().take(4096).collect())
-                                .unwrap_or_default(),
-                        });
-                        track.lock().unwrap().calls.insert(call.tool_call_id, info);
-                        if let Some(event) = external {
-                            updates.send(event).await;
-                        }
-                    }
-                    SessionUpdate::ToolCallUpdate(change) => {
-                        let mut session = track.lock().unwrap();
-                        let fields = change.fields;
-                        if matches!(
-                            fields.status,
-                            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                        let event = info.activity(&call.tool_call_id);
+                        if !matches!(
+                            call.status,
+                            ToolCallStatus::Completed | ToolCallStatus::Failed
                         ) {
-                            session.calls.remove(&change.tool_call_id);
-                        } else if let Some(call) = session.calls.get_mut(&change.tool_call_id) {
+                            track.lock().unwrap().calls.insert(call.tool_call_id, info);
+                        }
+                        updates.send(event).await;
+                    }
+                    SessionUpdate::ToolCallUpdate(change) if updates.active().is_some() => {
+                        let fields = change.fields;
+                        let event = {
+                            let mut session = track.lock().unwrap();
+                            let Some(call) = session.calls.get_mut(&change.tool_call_id) else {
+                                return Ok(());
+                            };
                             if let Some(t) = fields.title {
                                 call.title = t;
                             }
@@ -264,7 +320,24 @@ pub(super) async fn run(
                             if fields.name.is_some() {
                                 call.name = fields.name;
                             }
-                        }
+                            if let Some(status) = fields.status {
+                                call.status = status;
+                            }
+                            if let Some(value) =
+                                tool_result(fields.raw_output, fields.content.unwrap_or_default())
+                            {
+                                call.output = Some(value);
+                            }
+                            let event = call.activity(&change.tool_call_id);
+                            if matches!(
+                                fields.status,
+                                Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                            ) {
+                                session.calls.remove(&change.tool_call_id);
+                            }
+                            event
+                        };
+                        updates.send(event).await;
                     }
                     SessionUpdate::ConfigOptionUpdate(change) => {
                         updates
@@ -394,6 +467,39 @@ async fn converse(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn tool_history_accepts_text_updates_and_limits_large_payloads() {
+        let output = tool_result(
+            None,
+            vec![
+                ToolCallContent::from("first"),
+                ToolCallContent::from("second"),
+            ],
+        );
+        assert_eq!(output, Some(json!("first\nsecond")));
+        let call = Call {
+            title: "Search".into(),
+            input: Some(json!({"query":"word".repeat(5000)})),
+            output,
+            status: ToolCallStatus::Completed,
+            ..Default::default()
+        };
+        let Event::Activity {
+            id,
+            state: ToolState::Completed,
+            input,
+            output,
+            notebook: false,
+            ..
+        } = call.activity(&ToolCallId::new("test"))
+        else {
+            panic!("expected a completed external call")
+        };
+        assert_eq!(id, "test");
+        assert_eq!(input, Some(json!("Large payload omitted")));
+        assert_eq!(output, Some(json!("first\nsecond")));
+    }
+
     #[test]
     fn an_approval_needs_a_known_tool_and_consistent_call_data() {
         let mut call = Call {

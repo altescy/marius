@@ -28,13 +28,26 @@ pub struct Models {
     pub options: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum ToolState {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+}
+
 pub enum Event {
     Ready,
     Models(Models),
     Text(String),
+    Thinking,
     Activity {
+        id: String,
         title: String,
-        details: String,
+        state: ToolState,
+        input: Option<serde_json::Value>,
+        output: Option<serde_json::Value>,
+        notebook: bool,
     },
     Permission {
         description: String,

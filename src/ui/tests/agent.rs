@@ -1,5 +1,16 @@
 use super::*;
 
+fn answer(app: &mut Headless, label: &str) {
+    for _ in 0..50 {
+        if app.pending_dialog().is_some() {
+            break;
+        }
+        app.wait(Duration::from_millis(20)).unwrap();
+    }
+    app.answer_dialog(nsh_testing::DialogAnswer::Press(label.into()))
+        .unwrap();
+}
+
 #[component]
 fn BackgroundEdits() -> impl IntoElement {
     desktop::window().id("main").content(|| {
@@ -79,6 +90,16 @@ mod live {
     #[test]
     #[ignore = "requires MARIUS_TEST_AGENT, MARIUS_TEST_PYTHON and loopback sockets"]
     fn agent_notebook_round_trip() {
+        round_trip(false);
+    }
+
+    #[test]
+    #[ignore = "requires MARIUS_TEST_AGENT, MARIUS_TEST_PYTHON and loopback sockets"]
+    fn agent_notebook_round_trip_with_preapproval() {
+        round_trip(true);
+    }
+
+    fn round_trip(preapproved: bool) {
         let mut app = launch(Root::of::<AgentNotebook>());
         app.wait_for_within("id:agent-ready", Duration::from_secs(30))
             .unwrap();
@@ -93,6 +114,13 @@ mod live {
         app.wait_for("id:agent-ready").unwrap();
         assert_eq!(app.screen().count("id:agent-attachment").unwrap(), 1);
         assert_eq!(app.screen().count("id:agent-review").unwrap(), 0);
+        app.answer_dialogs_myself();
+        if preapproved {
+            app.press("id:agent-mode").unwrap();
+            app.choose_menu_item("Allow auto-run…").unwrap();
+            answer(&mut app, "Allow auto-run");
+            app.wait_for("id:agent-stop-auto").unwrap();
+        }
         app.press_key("enter").unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(50);
         let mut accepted = Vec::new();
@@ -103,11 +131,15 @@ mod live {
                     panic!("unexpected double permission");
                 }
                 for title in ["Edit cell 1", "Run cell 1", "Share output from cell 2"] {
-                    if app.shows(title) && !accepted.contains(&title) {
+                    if (title != "Run cell 1" || !preapproved)
+                        && app.shows(title)
+                        && !accepted.contains(&title)
+                    {
                         accepted.push(title);
                     }
                 }
                 if app.screen().count("id:agent-allow-session").unwrap() > 0 {
+                    assert!(!preapproved, "Menu grant should cover the first run");
                     assert!(!app.shows("Run cell 2"), "Second run should be automatic");
                     app.press("id:agent-allow-session").unwrap();
                     app.wait_for("text:Run & allow").unwrap();
@@ -117,14 +149,28 @@ mod live {
                 break;
             }
         }
-        assert_eq!(
-            accepted,
-            ["Edit cell 1", "Run cell 1", "Share output from cell 2"]
-        );
+        if preapproved {
+            assert_eq!(accepted, ["Edit cell 1", "Share output from cell 2"]);
+        } else {
+            assert_eq!(
+                accepted,
+                ["Edit cell 1", "Run cell 1", "Share output from cell 2"]
+            );
+        }
         assert!(app.screen().count("id:agent-ready").unwrap() > 0);
         assert!(app.shows("42"));
-        assert!(app.shows("Session · Completed"));
-        assert!(app.shows("Auto · Completed"));
+        assert_eq!(app.shows("Session · Completed"), !preapproved);
+        assert_eq!(
+            app.screen().count("text:Auto · Completed").unwrap(),
+            if preapproved { 2 } else { 1 }
+        );
+        assert_eq!(
+            app.screen().count("id:agent-history").unwrap(),
+            5,
+            "{:?}",
+            app.screen().texts()
+        );
+        assert_eq!(app.screen().count("id:agent-spinner").unwrap(), 0);
         app.press("id:agent-stop-auto").unwrap();
         assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
         assert!(
@@ -133,14 +179,15 @@ mod live {
                 .iter()
                 .any(|s| s.contains("blocks") && s.contains("42"))
         );
-        app.press("id:agent-new").unwrap();
+        app.press("id:agent-clear").unwrap();
+        answer(&mut app, "Clear conversation");
         app.wait_for("id:agent-offline").unwrap();
     }
 }
 
 #[component]
 fn ToolRequests() -> impl IntoElement {
-    use marius::agent::tools::{Edit, Operation, OutputPage, Revision};
+    use marius::agent::tools::{Diagnostics, Edit, Operation, OutputPage, Page, Revision};
     use tokio_util::sync::CancellationToken;
     desktop::window().id("main").content(|| {
         let mut doc = Document::blank();
@@ -174,6 +221,24 @@ fn ToolRequests() -> impl IntoElement {
         };
         let controls = view()
             .flex_row()
+            .child(request("inspect", Operation::Notebook))
+            .child(request(
+                "list",
+                Operation::List(Page {
+                    offset: None,
+                    limit: None,
+                }),
+            ))
+            .child(request(
+                "diagnose",
+                Operation::Diagnostics(Diagnostics { cell_id: None }),
+            ))
+            .child(
+                view()
+                    .test_id("working")
+                    .size(px(20.))
+                    .on_press(move || s.agent.phase.set(super::super::agent::Phase::Working)),
+            )
             .child(request(
                 "execute",
                 Operation::Run(Revision {
@@ -230,6 +295,101 @@ fn ToolRequests() -> impl IntoElement {
             .child(controls)
             .child(super::super::notebook(s))
     })
+}
+
+#[test]
+fn pending_edit_survives_switch_to_auto_edit() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:propose").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Auto edit").unwrap();
+    app.wait_for("id:agent-accept").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:applied").unwrap();
+    assert!(app.shows("replacement") && app.shows("Approved"));
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 1);
+}
+
+#[test]
+fn auto_run_can_be_granted_before_a_run_and_revoked() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.answer_dialogs_myself();
+    for choice in ["Cancel", "Allow auto-run"] {
+        app.press("id:agent-mode").unwrap();
+        app.choose_menu_item("Allow auto-run…").unwrap();
+        answer(&mut app, choice);
+        if choice == "Cancel" {
+            assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+        }
+    }
+    app.wait_for("id:agent-stop-auto").unwrap();
+    app.press("id:switch-kernel").unwrap();
+    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+    for choice in ["Stop auto-run", "Read only"] {
+        app.press("id:agent-mode").unwrap();
+        app.choose_menu_item("Allow auto-run…").unwrap();
+        answer(&mut app, "Allow auto-run");
+        app.wait_for("id:agent-stop-auto").unwrap();
+        app.press("id:agent-mode").unwrap();
+        app.choose_menu_item(choice).unwrap();
+        assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+    }
+}
+
+#[test]
+fn tool_results_open_as_previews_with_optional_json() {
+    for (id, preview, key) in [
+        ("inspect", "1 · Cell 1 selected", "selected_cell_id"),
+        ("list", "1 · Code · Output", "cell_id"),
+        ("diagnose", "No diagnostics", "diagnostics"),
+    ] {
+        let mut app = launch(Root::of::<ToolRequests>());
+        app.press(&format!("id:{id}")).unwrap();
+        app.wait_for("text:shared").unwrap();
+        app.press("id:agent-details").unwrap();
+        app.wait_for(&format!("text:{preview}")).unwrap();
+        assert!(
+            !app.screen()
+                .texts()
+                .iter()
+                .any(|v| v.contains(&format!("\"{key}\"")))
+        );
+        app.press("id:agent-raw").unwrap();
+        app.wait_for("text:Preview").unwrap();
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|v| v.contains(&format!("\"{key}\"")))
+        );
+        app.press("id:agent-raw").unwrap();
+        app.wait_for(&format!("text:{preview}")).unwrap();
+    }
+}
+
+#[test]
+fn waiting_indicator_yields_to_a_review_and_clear_can_be_cancelled() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:working").unwrap();
+    app.wait_for("id:agent-spinner").unwrap();
+    app.wait_for("text:Waiting for reply…").unwrap();
+    app.press("id:propose").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+    assert_eq!(app.screen().count("id:agent-spinner").unwrap(), 0);
+    app.answer_dialogs_myself();
+    app.press("id:agent-clear").unwrap();
+    answer(&mut app, "Cancel");
+    app.wait_for("id:agent-review").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:applied").unwrap();
+    app.wait_for("id:agent-spinner").unwrap();
+    app.answer_dialogs_myself();
+    app.press("id:agent-clear").unwrap();
+    answer(&mut app, "Clear conversation");
+    app.wait_for("id:agent-offline").unwrap();
+    assert_eq!(app.screen().count("id:agent-spinner").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 0);
 }
 
 #[test]
@@ -358,7 +518,9 @@ fn output_permission_only_lasts_for_one_connection() {
     app.wait_for("text:shared").unwrap();
     assert!(app.shows("Auto"));
     assert_eq!(app.screen().count("id:agent-review").unwrap(), 0);
-    app.press("id:agent-new").unwrap();
+    app.answer_dialogs_myself();
+    app.press("id:agent-clear").unwrap();
+    answer(&mut app, "Clear conversation");
     app.wait_for("id:agent-offline").unwrap();
     assert_eq!(app.screen().count("id:agent-history").unwrap(), 0);
     app.press("id:share").unwrap();
@@ -376,4 +538,37 @@ fn launch_options_reject_invalid_environment_without_saving() {
     app.wait_for("text:Use NAME=value, one per line.").unwrap();
     app.press("id:custom-cancel").unwrap();
     app.wait_for("id:agent-input").unwrap();
+}
+
+#[test]
+fn switching_agents_and_closing_a_clean_notebook_protect_the_draft() {
+    let mut app = launch(crate::root());
+    app.answer_dialogs_myself();
+    app.press("id:agent").unwrap();
+    app.type_text("id:agent-input", "unsent").unwrap();
+    app.press("id:agent-select").unwrap();
+    let other = app
+        .menu()
+        .unwrap()
+        .iter()
+        .find(|v| v.checked == Some(false))
+        .unwrap()
+        .label
+        .clone();
+    app.choose_menu_item(&other).unwrap();
+    answer(&mut app, "Clear and switch");
+    app.wait_for("id:agent-send").unwrap();
+    app.press("id:agent").unwrap();
+    app.quit_request().unwrap();
+    assert!(
+        app.pending_dialog()
+            .unwrap()
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("agent conversation")
+    );
+    answer(&mut app, "Cancel");
+    app.press("id:agent").unwrap();
+    app.wait_for("id:agent-send").unwrap();
 }

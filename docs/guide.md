@@ -262,6 +262,13 @@ configuration file or running kernel is required for reading and editing.
    decision, tool result or error. Changes use Marius's editing history.
    Save the notebook yourself when ready.
 
+A spinner in the conversation shows when Marius is connecting, waiting for a
+reply or receiving a response. Agents that report thinking show a **Thinking…**
+indicator. Tool cards update in place as calls progress. Expand a card to see
+cell previews, source, diagnostics, output or a proposed change. Choose **JSON**
+to inspect the underlying result and **Preview** to return. Long results may
+be truncated.
+
 ### Launch options
 
 The sliders in the panel header open settings for the selected agent.
@@ -286,7 +293,13 @@ Choose a mode from the permissions menu beside **+** in the message box.
 | Read only | Blocked | Blocked | Blocked |
 | Auto edit | Apply immediately | Confirm | Confirm or allow for session |
 
-Choose a kernel before asking for a run. Review the code and destination.
+Switching between **Ask** and **Auto edit** affects new requests. You can
+still accept or reject a pending edit. **Read only** blocks pending changes
+and revokes automatic execution.
+
+Choose a kernel before asking for a run. To grant permission before the first
+request, choose **Allow auto-run…** in the permissions menu and review the
+kernel and destination. Otherwise, review the code and destination on the card.
 **Run once** approves only that cell. To allow subsequent runs on the same
 kernel, select **Auto-run cells this session** and click **Run & allow**.
 This gives the agent permission to run other cells without another prompt,
@@ -294,7 +307,8 @@ including code it adds or edits. Runs can change kernel state and access
 files and network resources available to the kernel. Marius still checks
 cell revisions and requires an idle execution queue.
 
-Click **Auto-run ×** above the message box to revoke permission. It also
+Click **Auto-run ×** above the message box or choose **Stop auto-run**
+from the permissions menu to revoke permission. It also
 ends on disconnect, a new conversation, a switch to read-only mode, a
 change of notebook directory or a kernel change or restart. Hiding the
 panel keeps the connection and its permissions active. Auto-run does not
@@ -311,8 +325,11 @@ truncated and rich media may be omitted.
 The square stop button cancels the agent turn. To interrupt a cell already submitted to
 the kernel, use the notebook's interrupt control. The sparkle icon toggles
 the panel and shows an amber dot when a review is pending. Use
-**Disconnect** in the agent menu to end the connection or the **+** in
-the panel header to clear the conversation and start over.
+**Disconnect** in the agent menu to end the connection and keep the visible
+history. The trash icon clears the conversation, draft and attachments after
+confirmation. Switching agents clears the conversation but keeps your draft
+and attachments. Closing a notebook also clears its conversation, even if
+you save the notebook. Clearing the chat leaves notebook edits in place.
 
 ### Privacy and permissions
 

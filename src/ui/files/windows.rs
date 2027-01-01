@@ -326,17 +326,26 @@ async fn load(path: PathBuf) -> anyhow::Result<Document> {
 async fn finish(books: &[(WindowRef, Session)]) -> bool {
     let mut revisions = Vec::new();
     for (window, session) in books {
-        if session.file.dirty() || session.runtime.pending.get_untracked() != 0 {
+        let chat = session.agent.has_chat();
+        if session.file.dirty() || session.runtime.pending.get_untracked() != 0 || chat {
             window.focus();
             let name = session.file.path.with_untracked(|path| {
                 path.as_ref()
                     .map_or_else(|| "Untitled.ipynb".to_owned(), |p| p.display().to_string())
             });
+            let mut notice = name;
+            if session.runtime.pending.get_untracked() != 0 {
+                notice.push_str("\nClosing stops running code.");
+            }
+            if session.file.dirty() {
+                notice.push_str("\nDiscarding loses unsaved changes.");
+            }
+            if chat {
+                notice.push_str("\nClosing clears the agent conversation and draft, even if you save the notebook.");
+            }
             let mut dialog = alert_dialog()
                 .title("Leave this notebook?")
-                .description(format!(
-                    "{name}\nClosing stops running code. Discarding loses unsaved changes."
-                ))
+                .description(notice)
                 .cancel("cancel", "Cancel");
             if session.file.dirty() {
                 dialog = dialog.action("save", "Save");

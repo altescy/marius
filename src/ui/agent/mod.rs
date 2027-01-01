@@ -1,14 +1,18 @@
+mod details;
 mod panel;
 mod tools;
 
 use super::session::Session;
 use marius::{
-    agent::{self, Command, Connection, Event, Models, Program, Settings},
+    agent::{self, Command, Connection, Event, Models, Program, Settings, ToolState},
     notebook::CellId,
 };
 use nsh_base::alert_dialog;
 use nsh_core::prelude::*;
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +32,14 @@ pub(super) enum Phase {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum Progress {
+    Waiting,
+    Thinking,
+    Responding,
+    Tools,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Mode {
     ReadOnly,
     Ask,
@@ -43,6 +55,8 @@ enum Decision {
     Cancelled,
     Automatic,
     Completed,
+    Queued,
+    Running,
     Invoked,
 }
 
@@ -66,6 +80,8 @@ struct Review {
     title: String,
     cell: Option<CellId>,
     body: String,
+    rows: Vec<(String, String)>,
+    raw: Option<Arc<str>>,
     action: &'static str,
     changes: Option<(String, String)>,
     structural: bool,
@@ -95,6 +111,8 @@ impl Review {
             title,
             cell,
             body,
+            rows: Vec::new(),
+            raw: None,
             action,
             structural: false,
             offer_auto_run: false,
@@ -116,6 +134,8 @@ pub(super) struct Panel {
     pub open: Signal<bool>,
     pub focused: Signal<bool>,
     pub phase: Signal<Phase>,
+    progress: Signal<Progress>,
+    external: Stored<HashMap<String, u64>>,
     pub pending: Signal<Option<CellId>>,
     pub waiting: Signal<bool>,
     pub custom: Signal<bool>,
@@ -147,6 +167,8 @@ impl Panel {
             open: signal(false),
             focused: signal(false),
             phase: signal(Phase::Offline),
+            progress: signal(Progress::Waiting),
+            external: stored(HashMap::new()),
             pending: signal(None),
             waiting: signal(false),
             custom: signal(false),
@@ -208,23 +230,55 @@ impl Panel {
 
     fn record(self, mut card: Review, decision: Decision) {
         card.decision = decision;
-        self.push(Role::Activity(Arc::new(card)), "");
+        let id = card.id;
+        let card = Arc::new(card);
+        self.messages.update(|items| {
+            if let Some(item) = items
+                .iter_mut()
+                .rev()
+                .find(|m| matches!(&m.role, Role::Activity(c) if c.id == id))
+            {
+                item.role = Role::Activity(card);
+            } else {
+                items.push(Message {
+                    role: Role::Activity(card),
+                    text: String::new(),
+                });
+            }
+        });
+        if self.open.get_untracked() {
+            self.scroll.scroll_to_end(false);
+        }
     }
 
-    fn update_card(self, id: u64, update: impl FnOnce(&mut Review)) -> bool {
-        let mut found = false;
+    fn finish_activity(self, cancelled: bool) {
+        self.external.with(HashMap::clear);
+        self.messages.update(|items| {
+            for item in items {
+                if let Role::Activity(card) = &mut item.role
+                    && matches!(card.decision, Decision::Queued | Decision::Running)
+                {
+                    Arc::make_mut(card).decision = if cancelled {
+                        Decision::Cancelled
+                    } else {
+                        Decision::Invoked
+                    };
+                }
+            }
+        });
+    }
+
+    fn update_card(self, id: u64, update: impl FnOnce(&mut Review)) {
         self.messages.update(|items| {
             for m in items.iter_mut().rev() {
                 if let Role::Activity(card) = &mut m.role
                     && card.id == id
                 {
                     update(Arc::make_mut(card));
-                    found = true;
                     return;
                 }
             }
         });
-        found
     }
 
     fn refresh(self) {
@@ -281,6 +335,7 @@ impl Panel {
                     Phase::Stopping
                 });
         }
+        self.finish_activity(true);
         self.queue.with(VecDeque::clear);
         self.refresh();
     }
@@ -299,6 +354,52 @@ impl Panel {
         self.share_outputs.set(false);
         self.revoke_auto_run();
         self.runs.with(VecDeque::clear);
+    }
+
+    pub fn has_chat(self) -> bool {
+        self.messages.with_untracked(|m| !m.is_empty())
+            || self.draft.with_untracked(|v| !v.is_empty())
+            || self.attachments.with_untracked(|v| !v.is_empty())
+            || matches!(
+                self.phase.get_untracked(),
+                Phase::Preparing | Phase::Working | Phase::Connecting
+            )
+    }
+
+    fn confirm_clear(self, s: Session, switching: bool, action: impl FnOnce() + 'static) {
+        if !self.has_chat() {
+            action();
+            return;
+        }
+        let generation = self.generation.get();
+        let description = if switching {
+            "Switching agents ends this session and clears the chat history. Your draft and notebook will stay."
+        } else {
+            "This ends the agent session and removes the chat, draft and attachments. Notebook changes and running cells will stay."
+        };
+        s.owner.run(|| {
+            spawn(async move {
+                let answer = alert_dialog()
+                    .title("Clear conversation?")
+                    .description(description)
+                    .cancel("cancel", "Cancel")
+                    .destructive(
+                        "clear",
+                        if switching {
+                            "Clear and switch"
+                        } else {
+                            "Clear conversation"
+                        },
+                    )
+                    .show()
+                    .await;
+                if self.generation.get() == generation
+                    && matches!(answer, Ok(r) if r.action.as_deref() == Some("clear"))
+                {
+                    action();
+                }
+            })
+        });
     }
 
     fn reset(self) {
@@ -363,6 +464,9 @@ impl Session {
                         && !a.custom.get_untracked()
                         && a.settings.get_untracked() == Settings::default()
                     {
+                        if a.settings.get_untracked() != settings {
+                            a.revoke_auto_run();
+                        }
                         a.settings.set(settings);
                     }
                 })
@@ -401,6 +505,7 @@ impl Session {
         let settings = a.settings.get_untracked();
         let generation = a.generation.get();
         a.phase.set(Phase::Connecting);
+        a.scroll.scroll_to_end(false);
         self.owner
             .run(|| spawn(self.prepare_agent(settings, generation, on_connect)));
     }
@@ -423,6 +528,7 @@ impl Session {
                     _ => "Could not prepare the agent.".into(),
                 };
                 a.push(Role::Notice, &detail);
+                a.revoke_auto_run();
                 a.phase.set(Phase::Offline);
                 return;
             }
@@ -432,7 +538,7 @@ impl Session {
             "{} {:?}\nWorking folder: {}{}\n\n\
              Only connect trusted programs. This agent can read unsaved cells and diagnostics and send data to its provider. \
              Its own tools may access files, the network or a shell.\n\n\
-             Share text output previews for this connection? You can allow auto-run when reviewing a cell.",
+             {}Share text output previews for this connection?",
             command.as_std().get_program().to_string_lossy(),
             command.as_std().get_args().collect::<Vec<_>>(),
             dir.path().display(),
@@ -443,6 +549,11 @@ impl Session {
                     "\nEnvironment: {}",
                     env.into_keys().collect::<Vec<_>>().join(", ")
                 )
+            },
+            if self.auto_run_allowed() {
+                "Auto-run is enabled for this session.\n\n"
+            } else {
+                ""
             }
         );
         let result = alert_dialog()
@@ -460,6 +571,7 @@ impl Session {
             Some("connect") => a.share_outputs.set(false),
             Some("share") => a.share_outputs.set(true),
             _ => {
+                a.revoke_auto_run();
                 a.phase.set(Phase::Offline);
                 return;
             }
@@ -512,12 +624,46 @@ impl Session {
                 }
                 Event::Models(models) => a.models.set(models),
                 Event::Text(text) if a.phase.get_untracked() == Phase::Working => {
+                    a.progress.set(Progress::Responding);
                     a.push(Role::Agent, &text)
                 }
-                Event::Activity { title, details } => a.record(
-                    Review::new(self, a.next_id(), None, &title, "", details),
-                    Decision::Invoked,
-                ),
+                Event::Thinking if a.phase.get_untracked() == Phase::Working => {
+                    a.progress.set(Progress::Thinking)
+                }
+                Event::Activity {
+                    id,
+                    title,
+                    state,
+                    input,
+                    output,
+                    notebook,
+                } if a.phase.get_untracked() == Phase::Working => {
+                    a.progress.set(match state {
+                        ToolState::Queued | ToolState::Running => Progress::Tools,
+                        _ => Progress::Waiting,
+                    });
+                    if !notebook {
+                        let request = a.external.with(|calls| {
+                            let n = *calls.entry(id.clone()).or_insert_with(|| a.next_id());
+                            if matches!(state, ToolState::Completed | ToolState::Failed) {
+                                calls.remove(&id);
+                            }
+                            n
+                        });
+                        let mut card = Review::new(self, request, None, &title, "", String::new());
+                        details::external(&mut card, input.as_ref(), output.as_ref());
+                        let status = match state {
+                            ToolState::Queued => Decision::Queued,
+                            ToolState::Running => Decision::Running,
+                            ToolState::Failed => {
+                                card.error = Some("Tool failed".into());
+                                Decision::Completed
+                            }
+                            ToolState::Completed => Decision::Completed,
+                        };
+                        a.record(card, status);
+                    }
+                }
                 Event::Tool(op, reply) => {
                     if let Some(token) = a.turn.get() {
                         spawn(tools::handle(self, op, reply, token));
@@ -546,6 +692,7 @@ impl Session {
                     }
                 }
                 Event::Finished(note) => {
+                    a.finish_activity(a.phase.get_untracked() == Phase::Stopping);
                     if let Some(t) = a.turn.replace(None) {
                         t.cancel();
                     }
@@ -613,6 +760,7 @@ impl Session {
                     a.disconnect();
                     return;
                 }
+                a.progress.set(Progress::Waiting);
                 a.phase.set(Phase::Working);
                 a.push(Role::User, &draft);
                 if a.draft.get_untracked() == draft {
