@@ -6,7 +6,7 @@ use crate::ui::{
     toolbar::{button, control},
 };
 use nsh_core::element::{
-    ResponderEvent, TouchClaim,
+    Cursor, ResponderEvent, TouchClaim,
     desktop::{self, MenuItem},
     input, scroll,
 };
@@ -303,23 +303,62 @@ fn attachments(s: Session) {
 }
 
 fn message(s: Session, m: Message) -> View {
-    match m.role {
-        Role::User => view()
-            .bg(theme::SURFACE_SUBTLE)
-            .p(px(10.))
-            .rounded(px(9.))
-            .child(text(m.text).text_size(px(14.)).selectable(true)),
-        Role::Agent => view()
-            .test_id("agent-answer")
-            .child(cell::document_view(cell::parse_markdown(&m.text))),
-        Role::Activity(card) => review(s, card),
-        Role::Notice => view().child(
-            text(m.text)
-                .text_color(theme::WARNING)
-                .text_size(px(13.))
-                .selectable(true),
+    let (content, id) = match m.role {
+        Role::User => (
+            view()
+                .test_id("agent-question")
+                .bg(theme::SURFACE_SUBTLE)
+                .p(px(10.))
+                .rounded(px(9.))
+                .child(
+                    text(m.text.clone())
+                        .text_size(px(14.))
+                        .selectable(true)
+                        .cursor(Cursor::Text),
+                ),
+            "agent-copy-question",
         ),
-    }
+        Role::Agent => (
+            view().test_id("agent-answer").cursor(Cursor::Text).child(
+                nsh_base::text_view()
+                    .document(cell::parse_markdown(&m.text))
+                    .options(cell::document_options())
+                    .selectable(true)
+                    .text_color(theme::TEXT),
+            ),
+            "agent-copy-answer",
+        ),
+        Role::Activity(card) => return review(s, card),
+        Role::Notice => (
+            view().child(
+                text(m.text.clone())
+                    .text_color(theme::WARNING)
+                    .text_size(px(13.))
+                    .cursor(Cursor::Text)
+                    .selectable(true),
+            ),
+            "agent-copy-notice",
+        ),
+    };
+    view().group().pr(px(23.)).child(content).child(
+        control(id, "Copy message", move || {
+            let source = m.text.clone();
+            spawn(async move {
+                if nsh_core::element::set_clipboard_text(source).await
+                    == nsh_core::element::ClipboardWrite::Failed
+                {
+                    crate::ui::files::message("Could not copy the message to the clipboard.");
+                }
+            });
+        })
+        .absolute()
+        .right(px(0.))
+        .top(px(0.))
+        .size(px(21.))
+        .opacity(0.)
+        .group_hover(|v| v.opacity(1.))
+        .child(Icon::Copy.draw(14., theme::TEXT_SECONDARY)),
+    )
 }
 
 impl Review {
@@ -386,6 +425,13 @@ fn messages(s: Session) -> impl IntoElement {
     let content = view()
         .p(px(12.))
         .gap(px(8.))
+        .on_touch(move |event: &nsh_core::TouchEvent| {
+            // Let a message selection own Copy even when the composer or editor had focus.
+            if event.phase == nsh_core::TouchPhase::Start {
+                a.input.blur();
+                s.editing.set(false);
+            }
+        })
         .child(entries)
         .child(progress(a));
     scroll()
@@ -396,11 +442,109 @@ fn messages(s: Session) -> impl IntoElement {
         .child(content)
 }
 
+fn snippet(source: String) -> View {
+    view().bg(theme::SURFACE).rounded(px(5.)).p(px(7.)).child(
+        text(source)
+            .text_size(px(12.))
+            .font_family("monospace")
+            .text_color(theme::TEXT)
+            .cursor(Cursor::Text)
+            .selectable(true),
+    )
+}
+
+fn detail(s: Session, row: &details::Detail) -> View {
+    use details::Detail;
+    let caption = |value: String| {
+        text(value)
+            .text_size(px(11.))
+            .text_color(theme::TEXT_SECONDARY)
+            .font_weight(FontWeight::MEDIUM)
+    };
+    let mut item = view().gap(px(4.));
+    match row {
+        Detail::Fact(icon, value) => item
+            .flex_row()
+            .items_center()
+            .gap(px(7.))
+            .child(icon.draw(
+                14.,
+                if *icon == Icon::Warning {
+                    theme::WARNING
+                } else {
+                    theme::ACCENT
+                },
+            ))
+            .child(
+                text(value.clone())
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(theme::TEXT)
+                    .cursor(Cursor::Text)
+                    .selectable(true),
+            ),
+        Detail::Block { label, text } => item
+            .child(caption(label.clone()))
+            .child(snippet(text.clone())),
+        Detail::Cell {
+            id, label, source, ..
+        }
+        | Detail::Diagnostic {
+            id,
+            location: label,
+            message: source,
+        } => {
+            let (icon, tint) = match row {
+                Detail::Diagnostic { .. } => (Icon::Warning, theme::WARNING),
+                Detail::Cell { code: true, .. } => (Icon::Code, theme::ACCENT),
+                _ => (Icon::Notebook, theme::ACCENT),
+            };
+            let id = *id;
+            item = item
+                .bg(theme::SURFACE)
+                .rounded(px(5.))
+                .px(px(7.))
+                .pb(px(6.));
+            let mut header = view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .child(icon.draw(14., tint))
+                .child(caption(label.clone()))
+                .child(view().flex_1());
+            header = header.child(when(
+                move || s.rows.with(|rows| rows.contains_key(&id)),
+                move || {
+                    control("agent-go-to-cell", "Show cell", move || {
+                        if let Some(i) = s.index_of(id) {
+                            s.jump(i)
+                        }
+                    })
+                    .size(px(21.))
+                    .child(Icon::Locate.draw(13., theme::TEXT_SECONDARY))
+                },
+            ));
+            item.child(header).child(
+                text(source.clone())
+                    .text_size(px(12.))
+                    .text_color(theme::TEXT)
+                    .when(matches!(row, Detail::Cell { code: true, .. }), |v| {
+                        v.font_family("monospace")
+                    })
+                    .cursor(Cursor::Text)
+                    .selectable(true),
+            )
+        }
+    }
+}
+
 fn review(s: Session, card: Arc<Review>) -> View {
     let a = s.agent;
     let id = card.id;
     let pending = card.decision == Decision::Pending;
     let expanded = signal(pending);
+    let raw = signal(false);
     let (status, icon, mut tint) = match card.decision {
         Decision::Pending => ("", Icon::Waiting, theme::WARNING),
         Decision::AllowSession => ("Session", Icon::Complete, theme::ACCENT),
@@ -414,9 +558,13 @@ fn review(s: Session, card: Arc<Review>) -> View {
             if card.error.is_some() {
                 ""
             } else {
-                "Completed"
+                card.summary.as_deref().unwrap_or("Completed")
             },
-            Icon::Notebook,
+            if card.error.is_some() {
+                Icon::Error
+            } else {
+                Icon::Complete
+            },
             theme::TEXT_SECONDARY,
         ),
         Decision::Invoked => ("Called", Icon::Kernel, theme::TEXT_SECONDARY),
@@ -437,9 +585,11 @@ fn review(s: Session, card: Arc<Review>) -> View {
         label.push_str("Failed");
     }
     let summary = control("agent-details", "Toggle details", move || {
+        raw.set(false);
         expanded.update(|v| *v = !*v)
     })
-    .w_full()
+    .flex_1()
+    .min_w(px(0.))
     .gap(px(6.))
     .px(px(7.))
     .h(px(30.))
@@ -465,67 +615,58 @@ fn review(s: Session, card: Arc<Review>) -> View {
         }
         .draw(13., theme::TEXT_SECONDARY)
     }));
+    let mut header = view().flex_row().items_center().child(summary);
+    if card.raw.is_some() {
+        header = header.child(when(
+            move || expanded.get(),
+            move || {
+                control("agent-raw", "Toggle JSON preview", move || {
+                    raw.update(|v| *v = !*v)
+                })
+                .w(auto())
+                .h(px(24.))
+                .mr(px(4.))
+                .px(px(5.))
+                .child(
+                    text(move || if raw.get() { "Preview" } else { "JSON" })
+                        .text_size(px(11.))
+                        .text_color(theme::ACCENT),
+                )
+            },
+        ));
+    }
     let details = card.clone();
     let body = when(
         move || expanded.get(),
         move || {
-            let raw = signal(false);
-            let mut section = view();
-            if details.raw.is_some() {
-                section = section.child(view().flex_row().justify_end().child(button(
-                    "agent-raw",
-                    move || if raw.get() { "Preview" } else { "JSON" },
-                    move || raw.update(|v| *v = !*v),
-                )));
-            }
             let details = details.clone();
-            section.child(
+            dynamic(move || {
+                let mut content = view().px(px(8.)).pb(px(8.)).gap(px(6.));
+                if let Some(error) = &details.error {
+                    content = content.child(
+                        text(error.clone())
+                            .text_size(px(12.))
+                            .text_color(theme::ERROR)
+                            .cursor(Cursor::Text)
+                            .selectable(true),
+                    );
+                }
+                if raw.get() {
+                    content =
+                        content.child(snippet(details.raw.as_deref().unwrap_or_default().into()));
+                } else {
+                    for row in &details.rows {
+                        content = content.child(detail(s, row));
+                    }
+                    if !details.body.is_empty() {
+                        content = content.child(snippet(details.body.clone()));
+                    }
+                }
                 scroll()
                     .test_id("agent-detail-body")
                     .max_h(px(190.))
-                    .child(dynamic(move || {
-                        let mut content = view().px(px(9.)).py(px(6.)).gap(px(6.));
-                        if let Some(error) = &details.error {
-                            content = content.child(
-                                text(error.clone())
-                                    .text_size(px(12.))
-                                    .text_color(theme::ERROR),
-                            );
-                        }
-                        let body = if raw.get() {
-                            details.raw.as_deref().unwrap_or_default()
-                        } else {
-                            for (name, value) in &details.rows {
-                                content = content.child(
-                                    view()
-                                        .gap(px(2.))
-                                        .child(
-                                            text(name.clone())
-                                                .text_size(px(11.))
-                                                .text_color(theme::TEXT_SECONDARY),
-                                        )
-                                        .child(
-                                            text(value.clone())
-                                                .text_size(px(12.))
-                                                .text_color(theme::TEXT)
-                                                .selectable(true),
-                                        ),
-                                );
-                            }
-                            &details.body
-                        };
-                        if !body.is_empty() {
-                            content = content.child(
-                                text(body.to_owned())
-                                    .text_color(theme::TEXT)
-                                    .font_family("monospace")
-                                    .text_size(px(12.))
-                                    .selectable(true),
-                            );
-                        }
-                        content
-                    })),
-            )
+                    .child(content)
+            })
         },
     );
     let mut item = view()
@@ -542,7 +683,7 @@ fn review(s: Session, card: Arc<Review>) -> View {
         } else {
             theme::BORDER
         })
-        .child(summary)
+        .child(header)
         .child(body);
     if pending {
         let allow = signal(false);
@@ -894,7 +1035,7 @@ fn panel(s: Session) -> View {
                     control("agent-clear", "Clear conversation", move || {
                         a.confirm_clear(s, false, move || a.reset())
                     })
-                    .child(Icon::Trash.draw(17.0, theme::TEXT_SECONDARY)),
+                    .child(Icon::Broom.draw(17.0, theme::TEXT_SECONDARY)),
                 ),
         )
         .child(
@@ -909,6 +1050,8 @@ fn panel(s: Session) -> View {
         .child(
             view()
                 .absolute()
+                .test_id("agent-divider")
+                .cursor(Cursor::ColResize)
                 .left(px(-3.0))
                 .top(px(0.0))
                 .bottom(px(0.0))

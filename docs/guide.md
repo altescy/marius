@@ -262,12 +262,18 @@ configuration file or running kernel is required for reading and editing.
    decision, tool result or error. Changes use Marius's editing history.
    Save the notebook yourself when ready.
 
+Drag across a question or reply to select text, then press **Cmd+C** on
+macOS or **Ctrl+C** on Windows and Linux. Hover over a message and click
+the copy icon to copy the full source, including Markdown formatting.
+Drag the panel's left edge to adjust its width.
+
 A spinner in the conversation shows when Marius is connecting, waiting for a
 reply or receiving a response. Agents that report thinking show a **Thinking…**
 indicator. Tool cards update in place as calls progress. Expand a card to see
-cell previews, source, diagnostics, output or a proposed change. Choose **JSON**
-to inspect the underlying result and **Preview** to return. Long results may
-be truncated.
+cell previews, source, diagnostics, output or a proposed change. Use the arrow
+on a cell preview or diagnostic to find the cell in your notebook. Choose
+**JSON** in the expanded card header to inspect the underlying result and
+**Preview** to return. Long results may be truncated.
 
 ### Launch options
 
@@ -326,7 +332,7 @@ The square stop button cancels the agent turn. To interrupt a cell already submi
 the kernel, use the notebook's interrupt control. The sparkle icon toggles
 the panel and shows an amber dot when a review is pending. Use
 **Disconnect** in the agent menu to end the connection and keep the visible
-history. The trash icon clears the conversation, draft and attachments after
+history. The broom icon clears the conversation, draft and attachments after
 confirmation. Switching agents clears the conversation but keeps your draft
 and attachments. Closing a notebook also clears its conversation, even if
 you save the notebook. Clearing the chat leaves notebook edits in place.

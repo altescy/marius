@@ -16,6 +16,8 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+pub(super) use details::activity;
 pub(super) use panel::render;
 #[cfg(test)]
 pub(super) use tools::handle;
@@ -80,7 +82,9 @@ struct Review {
     title: String,
     cell: Option<CellId>,
     body: String,
-    rows: Vec<(String, String)>,
+    tool: Option<&'static str>,
+    summary: Option<String>,
+    rows: Vec<details::Detail>,
     raw: Option<Arc<str>>,
     action: &'static str,
     changes: Option<(String, String)>,
@@ -111,6 +115,8 @@ impl Review {
             title,
             cell,
             body,
+            tool: None,
+            summary: None,
             rows: Vec::new(),
             raw: None,
             action,
@@ -207,6 +213,12 @@ impl Panel {
             || self.draft.with(|t| !t.is_empty())
             || self.attachments.with(|v| !v.is_empty())
             || self.open.get()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn sample_exchange(self, question: &str, answer: &str) {
+        self.push(Role::User, question);
+        self.push(Role::Agent, answer);
     }
 
     fn push(self, role: Role, text: &str) {
@@ -643,25 +655,7 @@ impl Session {
                         _ => Progress::Waiting,
                     });
                     if !notebook {
-                        let request = a.external.with(|calls| {
-                            let n = *calls.entry(id.clone()).or_insert_with(|| a.next_id());
-                            if matches!(state, ToolState::Completed | ToolState::Failed) {
-                                calls.remove(&id);
-                            }
-                            n
-                        });
-                        let mut card = Review::new(self, request, None, &title, "", String::new());
-                        details::external(&mut card, input.as_ref(), output.as_ref());
-                        let status = match state {
-                            ToolState::Queued => Decision::Queued,
-                            ToolState::Running => Decision::Running,
-                            ToolState::Failed => {
-                                card.error = Some("Tool failed".into());
-                                Decision::Completed
-                            }
-                            ToolState::Completed => Decision::Completed,
-                        };
-                        a.record(card, status);
+                        details::activity(self, id, title, state, input.as_ref(), output.as_ref());
                     }
                 }
                 Event::Tool(op, reply) => {

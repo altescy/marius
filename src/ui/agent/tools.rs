@@ -568,18 +568,18 @@ pub(in crate::ui) async fn handle(
 ) {
     let a = s.agent;
     let request = a.next_id();
-    let (title, cell) = match &op {
-        Operation::Notebook => ("Inspect notebook", None),
-        Operation::Read(q) => ("Read", Some(q.cell_id)),
-        Operation::List(_) => ("List cells", None),
-        Operation::Diagnostics(q) => ("Diagnostics", q.cell_id),
-        Operation::Output(q) => ("Read output", Some(q.cell_id)),
-        Operation::Edit(q) => ("Edit", Some(q.cell_id)),
-        Operation::Move(q) => ("Move", Some(q.cell_id)),
-        Operation::Insert(_) => ("Insert cell", None),
-        Operation::Delete(q) => ("Delete", Some(q.cell_id)),
-        Operation::Run(q) => ("Run", Some(q.cell_id)),
-        Operation::Status(_) => ("Execution status", None),
+    let (tool, title, cell) = match &op {
+        Operation::Notebook => ("get_notebook", "Inspect notebook", None),
+        Operation::Read(q) => ("read_cell", "Read", Some(q.cell_id)),
+        Operation::List(_) => ("list_cells", "List cells", None),
+        Operation::Diagnostics(q) => ("get_diagnostics", "Diagnostics", q.cell_id),
+        Operation::Output(q) => ("read_output", "Read output", Some(q.cell_id)),
+        Operation::Edit(q) => ("edit_cell", "Edit", Some(q.cell_id)),
+        Operation::Move(q) => ("move_cell", "Move", Some(q.cell_id)),
+        Operation::Insert(_) => ("insert_cell", "Insert cell", None),
+        Operation::Delete(q) => ("delete_cell", "Delete", Some(q.cell_id)),
+        Operation::Run(q) => ("run_cell", "Run", Some(q.cell_id)),
+        Operation::Status(_) => ("get_execution_status", "Execution status", None),
     };
     if token.is_cancelled() || reply.is_closed() {
         return;
@@ -593,6 +593,7 @@ pub(in crate::ui) async fn handle(
         .await
         .map_err(|e| e.to_string());
     a.update_card(request, |card| {
+        card.tool = Some(tool);
         if card.decision == Decision::Running {
             card.decision = if token.is_cancelled() {
                 Decision::Cancelled

@@ -219,8 +219,20 @@ fn ToolRequests() -> impl IntoElement {
                 });
             })
         };
+        let execute = move |id:&'static str, state:marius::agent::ToolState, calls:serde_json::Value| {
+            view().test_id(id).size(px(20.)).on_press(move||{
+                super::super::agent::activity(s,"exec".into(),"execute".into(),state,
+                    Some(&json!({"code":"return await tools.marius.list_cells({ limit: 100 });"})),
+                    Some(&json!({"metadata":{"toolCalls":calls,"truncated":false}})));
+            })
+        };
+        use marius::agent::ToolState;
         let controls = view()
             .flex_row()
+            .child(execute("start-wrapper",ToolState::Running,json!([])))
+            .child(execute("end-wrapper",ToolState::Completed,json!([{"tool":"marius.list_cells","status":"completed"}])))
+            .child(execute("mixed-wrapper",ToolState::Completed,json!([{"tool":"marius.list_cells","status":"completed"},{"tool":"other.query","status":"completed"}])))
+            .child(execute("failed-wrapper",ToolState::Failed,json!([{"tool":"marius.list_cells","status":"completed"}])))
             .child(request("inspect", Operation::Notebook))
             .child(request(
                 "list",
@@ -340,7 +352,7 @@ fn auto_run_can_be_granted_before_a_run_and_revoked() {
 #[test]
 fn tool_results_open_as_previews_with_optional_json() {
     for (id, preview, key) in [
-        ("inspect", "1 · Cell 1 selected", "selected_cell_id"),
+        ("inspect", "Cell 1 selected", "selected_cell_id"),
         ("list", "1 · Code · Output", "cell_id"),
         ("diagnose", "No diagnostics", "diagnostics"),
     ] {
@@ -355,6 +367,12 @@ fn tool_results_open_as_previews_with_optional_json() {
                 .iter()
                 .any(|v| v.contains(&format!("\"{key}\"")))
         );
+        let bounds = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+        assert!(bounds("id:agent-raw").origin.y < bounds("id:agent-details").origin.y + px(30.));
+        if id == "list" {
+            app.wait_for("id:agent-go-to-cell").unwrap();
+            app.press("id:agent-go-to-cell").unwrap();
+        }
         app.press("id:agent-raw").unwrap();
         app.wait_for("text:Preview").unwrap();
         assert!(
@@ -571,4 +589,32 @@ fn switching_agents_and_closing_a_clean_notebook_protect_the_draft() {
     answer(&mut app, "Cancel");
     app.press("id:agent").unwrap();
     app.wait_for("id:agent-send").unwrap();
+}
+
+#[test]
+fn only_successful_notebook_wrappers_with_matching_activity_are_folded() {
+    for (end, matched, expected) in [
+        ("end-wrapper", true, 1),
+        ("end-wrapper", false, 1),
+        ("mixed-wrapper", true, 2),
+        ("failed-wrapper", true, 2),
+    ] {
+        let mut app = launch(Root::of::<ToolRequests>());
+        app.press("id:start-wrapper").unwrap();
+        app.wait_for("text:Running").unwrap();
+        if matched {
+            app.press("id:list").unwrap();
+            app.wait_for("text:shared").unwrap();
+        }
+        app.press(&format!("id:{end}")).unwrap();
+        assert_eq!(app.screen().count("id:agent-history").unwrap(), expected);
+        assert_eq!(app.shows("List cells"), matched);
+        if expected == 1 {
+            app.press("id:agent-details").unwrap();
+            assert!(!app.screen().texts().iter().any(|v| v.contains("metadata")));
+            if matched {
+                app.wait_for("id:agent-go-to-cell").unwrap();
+            }
+        }
+    }
 }

@@ -1012,3 +1012,75 @@ fn agent_composer_owns_return_and_keeps_the_unsent_draft() {
     app.wait_for_gone("id:agent-attachment", Duration::from_secs(1))
         .unwrap();
 }
+
+#[component]
+fn ChatSelection() -> impl IntoElement {
+    desktop::window().id("main").content(|| {
+        let workspace = Workspace::new(super::super::files::Windows::new(), Document::blank());
+        let s = Session::new(workspace, workspace.take());
+        s.toggle_agent();
+        s.agent
+            .sample_exchange("Explain this", "**Answer**\n\nselect-me");
+        super::super::notebook(s)
+    })
+}
+
+#[test]
+fn chat_messages_support_selection_and_full_source_copy() {
+    let mut app = launch(Root::of::<ChatSelection>());
+    app.wait_for("id:agent-answer").unwrap();
+    for (line, expected, id, whole) in [
+        (
+            "Explain this",
+            "Explain this",
+            "agent-copy-question",
+            "Explain this",
+        ),
+        (
+            "select-me",
+            "select-me",
+            "agent-copy-answer",
+            "**Answer**\n\nselect-me",
+        ),
+    ] {
+        app.type_text("id:agent-input", "draft").unwrap();
+        app.press_key("mod+a").unwrap();
+        let selector = format!("text:{line}");
+        let bounds = app.screen().layout(&selector).unwrap().unwrap().bounds;
+        app.drag(
+            &selector,
+            Point::new(bounds.size.width * -0.5, px(0.)),
+            Default::default(),
+        )
+        .unwrap();
+        app.press_key("mod+c").unwrap();
+        assert_eq!(app.screen().clipboard(), Some(expected));
+        app.press(&format!("id:{id}")).unwrap();
+        app.wait_until("copy message", Duration::from_secs(1), |screen| {
+            screen.clipboard() == Some(whole)
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn chat_divider_drags_horizontally() {
+    let mut app = launch(Root::of::<ChatSelection>());
+    let width = |app: &Headless| {
+        app.screen()
+            .layout("id:agent-panel")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .width
+    };
+    let initial = width(&app);
+    app.drag(
+        "id:agent-divider",
+        Point::new(px(-45.), px(0.)),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(width(&app) > initial);
+}

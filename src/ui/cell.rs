@@ -336,7 +336,7 @@ fn indicator(id: CellId, state: Activity) -> impl IntoElement {
         .child(icon.draw(15.0, color))
 }
 
-fn document_options() -> MarkdownOptions {
+pub(super) fn document_options() -> MarkdownOptions {
     MarkdownOptions {
         html: false,
         images: false,
