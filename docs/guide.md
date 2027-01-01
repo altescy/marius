@@ -247,13 +247,14 @@ configuration file or running kernel is required for reading and editing.
    on PATH, and sign in with Codex. You can also choose **Custom agent…** and
    enter an absolute executable path and one argument per line. The agent
    must support ACP v1 over standard input/output and MCP over HTTP.
-2. Choose the agent at the top of the panel. Click the plug icon to check
-   the executable and approve access, or type a message and click the up
-   arrow to connect and send. The model menu appears near the input when
-   the agent provides model choices.
-3. Use the paperclip beside the message to attach the current cell. The cell menu
-   also offers **Agent** actions to explain a cell, suggest an edit or include
-   a preview of its output. Remove an attachment by clicking its label.
+2. Choose an agent at the top of the panel. Click **Model** below the
+   message to connect and choose a model before sending. This keeps your
+   draft and attachments in place. Agents without a model list use their
+   own default. You can also connect with the plug icon or click the up
+   arrow to connect and send in one step.
+3. Use **+** in the message box to attach the current cell, include its
+   output, explain the cell or fix an error. These actions are also in the
+   cell's **Agent** menu. Click an attachment label to remove it.
    **Enter** sends and **Shift+Enter** adds a line.
 4. Try asking “Explain this calculation and suggest a clearer variable name.”
    Review the diff in the conversation. Click **Accept** to apply the edit
@@ -277,30 +278,39 @@ text on this computer. Use the agent's sign-in flow for credentials.
 
 ### Control notebook access
 
-Choose a mode from the shield menu beside the paperclip.
+Choose a mode from the permissions menu beside **+** in the message box.
 
 | Mode | Edit, insert or move cells | Delete a cell | Run a code cell |
 | --- | --- | --- | --- |
-| Ask (default) | Review each change | Confirm | Confirm |
+| Ask (default) | Review each change | Confirm | Confirm or allow for session |
 | Read only | Blocked | Blocked | Blocked |
-| Auto edit | Apply immediately | Confirm | Confirm |
+| Auto edit | Apply immediately | Confirm | Confirm or allow for session |
 
-Choose a kernel before asking for a run. Check the code and destination
-before **Run once**. A run can change kernel state, files and other resources
-available to that kernel. Marius rejects edits and runs when the source
-changes during review.
+Choose a kernel before asking for a run. Review the code and destination.
+**Run once** approves only that cell. To allow subsequent runs on the same
+kernel, select **Auto-run cells this session** and click **Run & allow**.
+This gives the agent permission to run other cells without another prompt,
+including code it adds or edits. Runs can change kernel state and access
+files and network resources available to the kernel. Marius still checks
+cell revisions and requires an idle execution queue.
+
+Click **Auto-run ×** above the message box to revoke permission. It also
+ends on disconnect, a new conversation, a switch to read-only mode, a
+change of notebook directory or a kernel change or restart. Hiding the
+panel keeps the connection and its permissions active. Auto-run does not
+grant permission to edit cells, delete them or share their outputs.
 
 Cell sources and diagnostics are available throughout the connected
 conversation during prompts. For outputs choose **Connect & share outputs**
 to allow text previews for this connection or **Ask each time** to review
-them individually. Toggle **Share output previews** in the shield menu
+them individually. Toggle **Share output previews** in the permissions menu
 at any time while connected. This also applies in read-only mode. Output
 you attach yourself is shared when you send. Large results and tables are
 truncated and rich media may be omitted.
 
 The square stop button cancels the agent turn. To interrupt a cell already submitted to
-the kernel, use the notebook's interrupt control. Hiding the panel keeps
-the conversation active. An amber dot on the sparkle icon signals a pending review. Use
+the kernel, use the notebook's interrupt control. The sparkle icon toggles
+the panel and shows an amber dot when a review is pending. Use
 **Disconnect** in the agent menu to end the connection or the **+** in
 the panel header to clear the conversation and start over.
 

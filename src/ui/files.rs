@@ -397,7 +397,11 @@ impl Session {
             self.check_saved(None);
         }
         if path_changed {
-            if self.file.directory() != directory && self.runtime.running().is_none() {
+            let moved = self.file.directory() != directory;
+            if moved {
+                self.agent.revoke_auto_run();
+            }
+            if moved && self.runtime.running().is_none() {
                 self.assist.reset();
                 self.discover();
             } else {

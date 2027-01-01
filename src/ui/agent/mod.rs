@@ -38,6 +38,7 @@ pub(super) enum Mode {
 enum Decision {
     Pending,
     Approved,
+    AllowSession,
     Rejected,
     Cancelled,
     Automatic,
@@ -68,6 +69,7 @@ struct Review {
     action: &'static str,
     changes: Option<(String, String)>,
     structural: bool,
+    offer_auto_run: bool,
     decision: Decision,
     execution: Option<&'static str>,
     error: Option<String>,
@@ -95,13 +97,19 @@ impl Review {
             body,
             action,
             structural: false,
+            offer_auto_run: false,
             changes: None,
         }
     }
 }
 
-type Draft = (String, Vec<(CellId, bool)>);
-type Pending = VecDeque<(u64, Option<CellId>, oneshot::Sender<bool>)>;
+pub(super) enum OnConnect {
+    Ready,
+    ChooseModel,
+    Send(String, Vec<(CellId, bool)>),
+}
+
+type Pending = VecDeque<(u64, Option<CellId>, oneshot::Sender<Decision>)>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
@@ -122,6 +130,7 @@ pub(super) struct Panel {
     models: Signal<Models>,
     mode: Signal<Mode>,
     share_outputs: Signal<bool>,
+    auto_run: Signal<Option<tools::RunScope>>,
     queue: Stored<Pending>,
     link: Stored<Option<Connection>>,
     turn: Stored<Option<CancellationToken>>,
@@ -152,6 +161,7 @@ impl Panel {
             models: signal(Models::default()),
             mode: signal(Mode::Ask),
             share_outputs: signal(false),
+            auto_run: signal(None),
             queue: stored(VecDeque::new()),
             link: stored(None),
             turn: stored(None),
@@ -228,9 +238,9 @@ impl Panel {
         card: Review,
         token: &CancellationToken,
         reply: &mut oneshot::Sender<T>,
-    ) -> bool {
+    ) -> Decision {
         if token.is_cancelled() || reply.is_closed() {
-            return false;
+            return Decision::Cancelled;
         }
         let id = card.id;
         let (send, receive) = oneshot::channel();
@@ -241,26 +251,22 @@ impl Panel {
             biased;
             _ = token.cancelled() => Decision::Cancelled,
             _ = reply.closed() => Decision::Cancelled,
-            v = receive => match v {
-                Ok(true)=>Decision::Approved,
-                Ok(false)=>Decision::Rejected,
-                Err(_)=>Decision::Cancelled,
-            }
+            v = receive => v.unwrap_or(Decision::Cancelled),
         };
         self.queue.with(|q| q.retain(|(n, _, _)| *n != id));
         self.update_card(id, |card| card.decision = decision);
         self.refresh();
-        decision == Decision::Approved
+        decision
     }
 
-    fn decide(self, id: u64, approve: bool) {
+    fn decide(self, id: u64, decision: Decision) {
         let item = self.queue.with(|q| {
             q.iter()
                 .position(|(n, _, _)| *n == id)
                 .and_then(|i| q.remove(i))
         });
         if let Some((_, _, tx)) = item {
-            let _ = tx.send(approve);
+            let _ = tx.send(decision);
         }
         self.refresh();
     }
@@ -279,6 +285,10 @@ impl Panel {
         self.refresh();
     }
 
+    pub fn revoke_auto_run(self) {
+        self.auto_run.set(None);
+    }
+
     pub fn disconnect(self) {
         self.generation.with(|n| *n += 1);
         self.stop();
@@ -287,6 +297,7 @@ impl Panel {
         self.models.set(Models::default());
         self.mode.set(Mode::Ask);
         self.share_outputs.set(false);
+        self.revoke_auto_run();
         self.runs.with(VecDeque::clear);
     }
 
@@ -382,20 +393,19 @@ impl Session {
         }
     }
 
-    fn start_agent(self, send: bool) {
+    fn start_agent(self, on_connect: OnConnect) {
         let a = self.agent;
         if a.phase.get_untracked() != Phase::Offline {
             return;
         }
-        let prompt = send.then(|| (a.draft.get_untracked(), a.attachments.get_untracked()));
         let settings = a.settings.get_untracked();
         let generation = a.generation.get();
         a.phase.set(Phase::Connecting);
         self.owner
-            .run(|| spawn(self.prepare_agent(settings, generation, prompt)));
+            .run(|| spawn(self.prepare_agent(settings, generation, on_connect)));
     }
 
-    async fn prepare_agent(self, settings: Settings, generation: u64, prompt: Option<Draft>) {
+    async fn prepare_agent(self, settings: Settings, generation: u64, on_connect: OnConnect) {
         let a = self.agent;
         let launch = settings.clone();
         let setup = blocking(move || -> anyhow::Result<_> {
@@ -422,7 +432,7 @@ impl Session {
             "{} {:?}\nWorking folder: {}{}\n\n\
              Only connect trusted programs. This agent can read unsaved cells and diagnostics and send data to its provider. \
              Its own tools may access files, the network or a shell.\n\n\
-             Share text output previews for this connection? Kernel runs always require approval.",
+             Share text output previews for this connection? You can allow auto-run when reviewing a cell.",
             command.as_std().get_program().to_string_lossy(),
             command.as_std().get_args().collect::<Vec<_>>(),
             dir.path().display(),
@@ -457,14 +467,14 @@ impl Session {
         spawn(async move {
             let _ = blocking(move || settings.save()).await;
         });
-        self.agent_session(command, dir, prompt).await;
+        self.agent_session(command, dir, on_connect).await;
     }
 
     pub(in crate::ui) async fn agent_session(
         self,
         command: tokio::process::Command,
         dir: tempfile::TempDir,
-        prompt: Option<Draft>,
+        on_connect: OnConnect,
     ) {
         let a = self.agent;
         let generation = a.generation.get();
@@ -485,11 +495,19 @@ impl Session {
             match event {
                 Event::Ready => {
                     a.phase.set(Phase::Ready);
-                    if prompt.as_ref().is_some_and(|(draft, items)| {
-                        a.draft.with_untracked(|v| v == draft)
-                            && a.attachments.with_untracked(|v| v == items)
-                    }) {
-                        self.send_agent();
+                    match &on_connect {
+                        OnConnect::ChooseModel
+                            if a.open.get_untracked() && !a.custom.get_untracked() =>
+                        {
+                            a.select_model()
+                        }
+                        OnConnect::Send(draft, items)
+                            if a.draft.with_untracked(|v| v == draft)
+                                && a.attachments.with_untracked(|v| v == items) =>
+                        {
+                            self.send_agent()
+                        }
+                        _ => {}
                     }
                 }
                 Event::Models(models) => a.models.set(models),
@@ -521,7 +539,9 @@ impl Session {
                         );
                         spawn(async move {
                             let yes = a.confirm(card, &token, &mut reply).await;
-                            let _ = reply.send(yes && allow_once && !token.is_cancelled());
+                            let _ = reply.send(
+                                yes == Decision::Approved && allow_once && !token.is_cancelled(),
+                            );
                         });
                     }
                 }
@@ -557,7 +577,7 @@ impl Session {
         }
         match a.phase.get_untracked() {
             Phase::Offline => {
-                self.start_agent(true);
+                self.start_agent(OnConnect::Send(draft, a.attachments.get_untracked()));
                 return;
             }
             Phase::Ready => {}

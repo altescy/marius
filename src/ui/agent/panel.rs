@@ -81,11 +81,20 @@ impl Panel {
             .map(|mode| {
                 MenuItem::new(mode.name())
                     .checked(mode == self.mode.get_untracked())
-                    .on_select(move || self.mode.set(mode))
+                    .on_select(move || {
+                        if mode == Mode::ReadOnly {
+                            self.revoke_auto_run();
+                        }
+                        self.mode.set(mode);
+                    })
             })
             .collect::<Vec<_>>();
         if self.phase.get_untracked() != Phase::Offline {
             items.push(MenuItem::separator());
+            if self.auto_run.get_untracked().is_some() {
+                items
+                    .push(MenuItem::new("Stop auto-run").on_select(move || self.revoke_auto_run()));
+            }
             items.push(
                 MenuItem::new("Share output previews")
                     .checked(self.share_outputs.get_untracked())
@@ -95,8 +104,15 @@ impl Panel {
         drop(desktop::popup_menu(items));
     }
 
-    fn select_model(self) {
+    pub(super) fn select_model(self) {
         let models = self.models.get_untracked();
+        if models.options.is_empty() {
+            self.push(
+                Role::Notice,
+                "This agent uses its default model and did not provide a model list.",
+            );
+            return;
+        }
         let items = models
             .options
             .into_iter()
@@ -252,36 +268,16 @@ fn custom(s: Session) -> impl IntoElement {
         .child(actions)
 }
 
-fn welcome(s: Session) -> View {
-    let shortcut =
-        |id: &str, title: &'static str, icon: Icon, output: bool, prompt: &'static str| {
-            control(id, title, move || s.ask_agent(prompt, output))
-                .w(auto())
-                .gap(px(5.))
-                .px(px(9.))
-                .border_1()
-                .border_color(theme::BORDER)
-                .child(icon.draw(14., theme::TEXT_SECONDARY))
-                .child(text(title).text_size(px(12.)).text_color(theme::TEXT))
-        };
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(7.))
-        .child(shortcut(
-            "agent-explain",
-            "Explain cell",
-            Icon::Notebook,
-            false,
-            "Explain this cell.",
-        ))
-        .child(shortcut(
-            "agent-fix",
-            "Fix error",
-            Icon::Error,
-            true,
-            "Fix the error in this cell.",
-        ))
+fn attachments(s: Session) {
+    let items = vec![
+        MenuItem::new("Attach cell").on_select(move || s.ask_agent("", false)),
+        MenuItem::new("Attach cell and output").on_select(move || s.ask_agent("", true)),
+        MenuItem::separator(),
+        MenuItem::new("Explain cell").on_select(move || s.ask_agent("Explain this cell.", false)),
+        MenuItem::new("Fix error")
+            .on_select(move || s.ask_agent("Fix the error in this cell.", true)),
+    ];
+    drop(desktop::popup_menu(items));
 }
 
 fn message(s: Session, m: Message) -> View {
@@ -330,6 +326,7 @@ fn review(s: Session, card: Arc<Review>) -> View {
     let expanded = signal(pending);
     let (status, icon, mut tint) = match card.decision {
         Decision::Pending => ("", Icon::Waiting, theme::WARNING),
+        Decision::AllowSession => ("Session", Icon::Complete, theme::ACCENT),
         Decision::Approved => ("Approved", Icon::Complete, theme::ACCENT),
         Decision::Automatic => ("Auto", Icon::Complete, theme::ACCENT),
         Decision::Rejected => ("Rejected", Icon::Close, theme::TEXT_SECONDARY),
@@ -421,6 +418,43 @@ fn review(s: Session, card: Arc<Review>) -> View {
         .child(summary)
         .child(body);
     if pending {
+        let allow = signal(false);
+        if card.offer_auto_run {
+            let choice = control(
+                "agent-allow-session",
+                "Allow future runs on this kernel until you disconnect",
+                move || allow.update(|on| *on = !*on),
+            )
+            .w_full()
+            .justify_start()
+            .gap(px(7.))
+            .px(px(9.))
+            .child(
+                view()
+                    .size(px(15.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(move || {
+                        if allow.get() {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT_SECONDARY
+                        }
+                    })
+                    .child(when(
+                        move || allow.get(),
+                        || Icon::Complete.draw(13., theme::ACCENT),
+                    )),
+            )
+            .child(
+                text("Auto-run cells this session")
+                    .text_size(px(12.))
+                    .text_color(theme::TEXT),
+            );
+            item = item.child(choice);
+        }
         let mut actions = view().flex_row().items_center().gap(px(5.)).p(px(6.));
         if let Some(cell) = card.cell {
             actions = actions.child(
@@ -433,12 +467,20 @@ fn review(s: Session, card: Arc<Review>) -> View {
             );
         }
         actions = actions.child(view().flex_1()).child(
-            control("agent-reject", "Reject", move || a.decide(id, false))
-                .child(Icon::Close.draw(17., theme::TEXT)),
+            control("agent-reject", "Reject", move || {
+                a.decide(id, Decision::Rejected)
+            })
+            .child(Icon::Close.draw(17., theme::TEXT)),
         );
         if !card.action.is_empty() {
-            actions = actions.child(primary("agent-accept", card.action, move || {
-                a.decide(id, true)
+            let action = card.action;
+            actions = actions.child(dynamic(move || {
+                let (label, decision) = if allow.get() {
+                    ("Run & allow", Decision::AllowSession)
+                } else {
+                    (action, Decision::Approved)
+                };
+                primary("agent-accept", label, move || a.decide(id, decision))
             }));
         }
         item = item.child(actions);
@@ -461,9 +503,11 @@ fn submit(s: Session) -> View {
             Panel::disconnect,
         ),
         Phase::Offline if a.draft.with(|d| d.trim().is_empty()) => {
-            control("agent-connect", "Connect", move || s.start_agent(false))
-                .bg(theme::SELECTION)
-                .child(Icon::Connect.draw(17., theme::ACCENT))
+            control("agent-connect", "Connect", move || {
+                s.start_agent(OnConnect::Ready)
+            })
+            .bg(theme::SELECTION)
+            .child(Icon::Connect.draw(17., theme::ACCENT))
         }
         _ => control("agent-send", "Send", move || s.send_agent())
             .rounded(px(16.))
@@ -480,33 +524,54 @@ fn submit(s: Session) -> View {
     }
 }
 
-fn model(a: Panel) -> impl IntoElement {
-    when(
-        move || a.models.with(|m| !m.options.is_empty()),
-        move || {
-            let name = move || {
-                a.models.with(|m| {
-                    m.options
-                        .iter()
-                        .find(|(id, _)| *id == m.current)
-                        .map_or_else(|| "Model".into(), |(_, label)| label.clone())
-                })
-            };
-            control("agent-model", "Choose model", move || a.select_model())
-                .w(auto())
-                .flex_shrink(1.)
-                .min_w(px(0.))
-                .gap(px(3.))
-                .child(
-                    text(name)
-                        .flex_shrink(1.)
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(theme::TEXT_SECONDARY),
-                )
-                .child(Icon::Chevron.draw(12., theme::TEXT_SECONDARY))
-        },
+fn model(s: Session) -> View {
+    let a = s.agent;
+    let name = move || match a.phase.get() {
+        Phase::Offline => "Model".to_string(),
+        Phase::Connecting => "Connecting…".to_string(),
+        Phase::Configuring => "Switching…".to_string(),
+        _ => a.models.with(|m| {
+            m.options
+                .iter()
+                .find(|(id, _)| *id == m.current)
+                .map_or_else(|| "Default".into(), |(_, label)| label.clone())
+        }),
+    };
+    let available = move || {
+        a.phase.get() == Phase::Offline
+            || (a.phase.get() == Phase::Ready && a.models.with(|m| !m.options.is_empty()))
+    };
+    control("agent-model", "Choose model", move || {
+        match a.phase.get_untracked() {
+            Phase::Offline => s.start_agent(OnConnect::ChooseModel),
+            Phase::Ready if a.models.with_untracked(|m| !m.options.is_empty()) => a.select_model(),
+            _ => {}
+        }
+    })
+    .tooltip(crate::ui::toolbar::hint(move || {
+        if a.phase.get() == Phase::Offline {
+            "Connect to choose a model"
+        } else {
+            "Choose model"
+        }
+    }))
+    .w(auto())
+    .flex_shrink(1.)
+    .min_w(px(0.))
+    .gap(px(4.))
+    .px(px(4.))
+    .disabled(move || !available())
+    .child(
+        text(name)
+            .flex_shrink(1.)
+            .truncate()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme::TEXT),
     )
+    .child(when(available, || {
+        Icon::Chevron.draw(12., theme::TEXT_SECONDARY)
+    }))
 }
 
 fn status(a: Panel) -> impl IntoElement {
@@ -539,8 +604,28 @@ fn composer(s: Session) -> impl IntoElement {
         .p(px(10.0))
         .gap(px(7.0))
         .child(when(
-            move || a.messages.with(Vec::is_empty),
-            move || welcome(s),
+            move || a.auto_run.get().is_some(),
+            move || {
+                view().items_start().child(
+                    control(
+                        "agent-stop-auto",
+                        "Stop automatic cell execution",
+                        move || a.revoke_auto_run(),
+                    )
+                    .w(auto())
+                    .h(px(26.))
+                    .px(px(8.))
+                    .gap(px(5.))
+                    .bg(theme::SURFACE_SUBTLE)
+                    .child(Icon::Play.draw(12., theme::WARNING))
+                    .child(
+                        text("Auto-run")
+                            .text_color(theme::WARNING)
+                            .text_size(px(12.)),
+                    )
+                    .child(Icon::Close.draw(13., theme::WARNING)),
+                )
+            },
         ))
         .child(dynamic(move || {
             let chips = a.attachments.get();
@@ -571,10 +656,13 @@ fn composer(s: Session) -> impl IntoElement {
         }))
         .child(
             view()
-                .bg(theme::SURFACE)
+                .bg(theme::SURFACE_SUBTLE)
                 .border_1()
-                .rounded(px(10.0))
-                .p(px(8.0))
+                .rounded(px(15.))
+                .px(px(7.))
+                .pt(px(11.))
+                .pb(px(6.))
+                .gap(px(6.))
                 .border_color(move || {
                     if a.focused.get() {
                         theme::ACCENT
@@ -588,8 +676,9 @@ fn composer(s: Session) -> impl IntoElement {
                         .element_ref(&a.input)
                         .multiline(true)
                         .auto_focus(true)
-                        .min_h(px(48.0))
-                        .max_h(px(108.0))
+                        .mx(px(5.))
+                        .min_h(px(32.0))
+                        .max_h(px(144.0))
                         .placeholder("Ask about this notebook…")
                         .placeholder_color(|| nsh_core::element::color(theme::TEXT_SECONDARY))
                         .text_color(theme::TEXT)
@@ -609,10 +698,10 @@ fn composer(s: Session) -> impl IntoElement {
                         .items_center()
                         .gap(px(3.0))
                         .child(
-                            control("agent-attach", "Attach current cell", move || {
-                                s.ask_agent("", false)
+                            control("agent-attach", "Attach or ask about a cell", move || {
+                                attachments(s)
                             })
-                            .child(Icon::Attach.draw(17.0, theme::TEXT)),
+                            .child(Icon::Plus.draw(17.0, theme::TEXT)),
                         )
                         .child(
                             control("agent-mode", "Notebook permissions", move || {
@@ -621,15 +710,15 @@ fn composer(s: Session) -> impl IntoElement {
                             .gap(px(4.))
                             .w(auto())
                             .px(px(4.))
-                            .child(Icon::Shield.draw(15., theme::TEXT_SECONDARY))
                             .child(
                                 text(move || a.mode.get().name())
                                     .text_size(px(12.))
-                                    .text_color(theme::TEXT),
-                            ),
+                                    .text_color(theme::TEXT_SECONDARY),
+                            )
+                            .child(Icon::Chevron.draw(12., theme::TEXT_SECONDARY)),
                         )
                         .child(view().flex_1())
-                        .child(model(a))
+                        .child(model(s))
                         .child(dynamic(move || submit(s))),
                 ),
         )
@@ -677,10 +766,6 @@ fn panel(s: Session) -> View {
                 .child(
                     control("agent-new", "New conversation", move || a.reset())
                         .child(Icon::Plus.draw(18.0, theme::TEXT)),
-                )
-                .child(
-                    control("agent-close", "Hide agent", move || s.toggle_agent())
-                        .child(Icon::Close.draw(18.0, theme::TEXT)),
                 ),
         )
         .child(

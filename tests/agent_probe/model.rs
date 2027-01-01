@@ -36,10 +36,11 @@ fn next_item(request: &Value, tool: &str) -> Value {
         ("notebook", 0) => ("read_cell", json!({"cell_id":1})),
         ("notebook", 1) => (
             "edit_cell",
-            json!({"cell_id":1,"revision":0,"source":"print(6 * 7)"}),
+            json!({"cell_id":1,"revision":0,"source":"value = 6 * 7"}),
         ),
         ("notebook", 2) => ("run_cell", json!({"cell_id":1,"revision":1})),
-        ("notebook", 3) => ("read_output", json!({"cell_id":1})),
+        ("notebook", 3) => ("run_cell", json!({"cell_id":2,"revision":0})),
+        ("notebook", 4) => ("read_output", json!({"cell_id":2})),
         (_, 0) => (tool, json!({})),
         _ => return message(&results.last().unwrap()["output"].to_string()),
     };

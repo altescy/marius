@@ -13,6 +13,33 @@ use tokio_util::sync::CancellationToken;
 
 const CELL_LIMIT: usize = 128 * 1024;
 
+// A grant belongs to one agent connection and one running kernel. Capture the
+// generation after dispatch, since starting an idle notebook creates a kernel.
+#[derive(Clone, PartialEq)]
+pub(super) struct RunScope {
+    agent: u64,
+    kernel: u64,
+    selection: u64,
+    directory: std::path::PathBuf,
+}
+
+impl RunScope {
+    fn current(s: Session) -> Self {
+        Self {
+            agent: s.agent.generation.get(),
+            kernel: s.runtime.generation(),
+            selection: s.kernels.selection.get(),
+            directory: s.file.directory(),
+        }
+    }
+}
+
+enum Policy {
+    Edit,
+    Delete,
+    Run,
+}
+
 pub(super) struct Run {
     id: u64,
     cell: CellId,
@@ -210,10 +237,10 @@ fn diff(old: String, new: String) -> String {
 async fn review(
     s: Session,
     mut card: Review,
-    required: bool,
+    policy: Policy,
     reply: &mut Reply,
     token: &CancellationToken,
-) -> Result<()> {
+) -> Result<Decision> {
     ensure!(
         s.agent.mode.get_untracked() != Mode::ReadOnly,
         "Notebook is read only"
@@ -233,12 +260,29 @@ async fn review(
         !token.is_cancelled() && !reply.is_closed(),
         "Request expired"
     );
-    if required || mode == Mode::Ask {
-        let answer = s.agent.confirm(card, token, reply).await;
-        ensure!(answer, "User declined the request. Do not retry.");
-    } else {
+    let automatic = match policy {
+        Policy::Delete => false,
+        Policy::Edit => mode == Mode::AutoEdit,
+        Policy::Run => {
+            card.offer_auto_run = true;
+            s.runtime.connected()
+                && s.agent
+                    .auto_run
+                    .with_untracked(|grant| grant.as_ref() == Some(&RunScope::current(s)))
+        }
+    };
+    let decision = if automatic {
         s.agent.record(card, Decision::Automatic);
-    }
+        Decision::Automatic
+    } else {
+        let decision = s.agent.confirm(card, token, reply).await;
+        ensure!(
+            decision == Decision::Approved
+                || (matches!(policy, Policy::Run) && decision == Decision::AllowSession),
+            "User declined the request. Do not retry."
+        );
+        decision
+    };
     ensure!(
         !token.is_cancelled() && !reply.is_closed() && !s.file.busy.get_untracked(),
         "Request expired"
@@ -260,7 +304,7 @@ async fn review(
             "Cell type changed"
         );
     }
-    Ok(())
+    Ok(decision)
 }
 
 async fn perform(
@@ -317,7 +361,7 @@ async fn perform(
                 a.record(card, Decision::Automatic);
                 true
             } else {
-                a.confirm(card, token, reply).await
+                a.confirm(card, token, reply).await == Decision::Approved
             };
             ensure!(
                 answer && s.index_of(id).is_some(),
@@ -338,7 +382,7 @@ async fn perform(
             }
             let mut card = Review::new(s, request, Some(r.id), "Edit", "Accept", String::new());
             card.changes = Some((old.as_ref().clone(), edit.source.clone()));
-            review(s, card, false, reply, token).await?;
+            review(s, card, Policy::Edit, reply, token).await?;
             s.replace_source(r, &edit.source);
             return Ok(
                 json!({"status":"applied","cell_id":r.id.0,"revision":r.cell.with_untracked(|c|c.source_revision())}),
@@ -361,7 +405,7 @@ async fn perform(
                 insert.source.clone(),
             );
             card.structural = true;
-            review(s, card, false, reply, token).await?;
+            review(s, card, Policy::Edit, reply, token).await?;
             let id = s.insert_source(index, kind, insert.source, false);
             return Ok(json!({"status":"applied","cell_id":id.0,"revision":0}));
         }
@@ -376,7 +420,7 @@ async fn perform(
                 r.cell.with_untracked(|c| c.source().to_owned()),
             );
             card.structural = true;
-            review(s, card, true, reply, token).await?;
+            review(s, card, Policy::Delete, reply, token).await?;
             s.remove_row(s.index_of(r.id).context("Cell removed")?);
         }
         Operation::Move(change) => {
@@ -393,14 +437,13 @@ async fn perform(
                 format!("Move to position {}", to + 1),
             );
             card.structural = true;
-            review(s, card, false, reply, token).await?;
+            review(s, card, Policy::Edit, reply, token).await?;
             s.move_row(from, to, true);
         }
         Operation::Run(cell) => {
             let r = validate(s, cell.cell_id, cell.revision)?;
             ensure!(s.agent_run_available(), "Kernel is busy");
-            let generation = (s.runtime.generation(), s.kernels.selection.get());
-            let directory = s.file.directory();
+            let scope = RunScope::current(s);
             let mut target = s.target().context("Choose a kernel in Marius first")?;
             if let Some(dir) = s.runtime.directory.get_untracked() {
                 match &mut target {
@@ -418,22 +461,21 @@ async fn perform(
                 "Empty or oversized cell"
             );
             let body = format!("{}\n\n{}", kernels::confirmation(&target).1, source);
-            review(
+            let decision = review(
                 s,
                 Review::new(s, request, Some(r.id), "Run", "Run once", body),
-                true,
+                Policy::Run,
                 reply,
                 token,
             )
             .await?;
-            ensure!(
-                directory == s.file.directory()
-                    && generation == (s.runtime.generation(), s.kernels.selection.get()),
-                "Kernel changed"
-            );
+            ensure!(scope == RunScope::current(s), "Kernel changed");
             let id = request;
             if !s.run_approved(r, id) {
                 bail!("Kernel unavailable");
+            }
+            if decision == Decision::AllowSession {
+                a.auto_run.set(Some(RunScope::current(s)));
             }
             a.update_card(id, |card| card.execution = Some("Running"));
             a.runs.with(|runs: &mut VecDeque<Run>| {

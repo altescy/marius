@@ -46,13 +46,18 @@ mod live {
     fn AgentNotebook() -> impl IntoElement {
         desktop::window().id("main").content(|| {
             let mut doc = Document::blank();
-            doc.cells[0] = Cell::new(CellId(1), "print(6 + 7)".into(), Kind::Code);
+            doc.cells[0] = Cell::new(CellId(1), "value = 6 + 7".into(), Kind::Code);
+            doc.cells
+                .push(Cell::new(CellId(2), "print(value)".into(), Kind::Code));
             let workspace = Workspace::new(Windows::new(), doc);
             let s = Session::new(workspace, workspace.take());
             s.apply_kernel(Choice::Python(
                 std::env::var_os("MARIUS_TEST_PYTHON").unwrap().into(),
             ));
-            s.toggle_agent();
+            s.ask_agent(
+                "Use multiplication, run both cells and check the output.",
+                false,
+            );
             spawn(async move {
                 let dir = tempfile::tempdir().unwrap();
                 let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -64,7 +69,8 @@ mod live {
                 });
                 let program = std::env::var("MARIUS_TEST_AGENT").unwrap();
                 let cmd = agent_model::agent(&program, dir.path(), &model).unwrap();
-                s.agent_session(cmd, dir, None).await;
+                s.agent_session(cmd, dir, crate::ui::agent::OnConnect::ChooseModel)
+                    .await;
             });
             crate::ui::notebook(s)
         })
@@ -76,11 +82,17 @@ mod live {
         let mut app = launch(Root::of::<AgentNotebook>());
         app.wait_for_within("id:agent-ready", Duration::from_secs(30))
             .unwrap();
-        app.type_text(
-            "id:agent-input",
-            "Use multiplication, run the cell and check the output.",
-        )
-        .unwrap();
+        let menu = app
+            .menu()
+            .expect("Model menu before sending the first prompt");
+        let selected = menu
+            .iter()
+            .find(|v| v.checked == Some(true))
+            .unwrap_or(&menu[0]);
+        app.choose_menu_item(&selected.label).unwrap();
+        app.wait_for("id:agent-ready").unwrap();
+        assert_eq!(app.screen().count("id:agent-attachment").unwrap(), 1);
+        assert_eq!(app.screen().count("id:agent-review").unwrap(), 0);
         app.press_key("enter").unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(50);
         let mut accepted = Vec::new();
@@ -90,10 +102,15 @@ mod live {
                 if app.shows("External agent permission") {
                     panic!("unexpected double permission");
                 }
-                for title in ["Edit cell 1", "Run cell 1", "Share output from cell 1"] {
+                for title in ["Edit cell 1", "Run cell 1", "Share output from cell 2"] {
                     if app.shows(title) && !accepted.contains(&title) {
                         accepted.push(title);
                     }
+                }
+                if app.screen().count("id:agent-allow-session").unwrap() > 0 {
+                    assert!(!app.shows("Run cell 2"), "Second run should be automatic");
+                    app.press("id:agent-allow-session").unwrap();
+                    app.wait_for("text:Run & allow").unwrap();
                 }
                 app.press("id:agent-accept").unwrap();
             } else if app.screen().count("id:agent-ready").unwrap() > 0 {
@@ -102,11 +119,14 @@ mod live {
         }
         assert_eq!(
             accepted,
-            ["Edit cell 1", "Run cell 1", "Share output from cell 1"]
+            ["Edit cell 1", "Run cell 1", "Share output from cell 2"]
         );
         assert!(app.screen().count("id:agent-ready").unwrap() > 0);
         assert!(app.shows("42"));
-        assert!(app.shows("Approved · Completed"));
+        assert!(app.shows("Session · Completed"));
+        assert!(app.shows("Auto · Completed"));
+        app.press("id:agent-stop-auto").unwrap();
+        assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
         assert!(
             app.screen()
                 .texts()
@@ -217,6 +237,7 @@ fn edit_review_rechecks_source_and_permissions() {
     let mut app = launch(Root::of::<ToolRequests>());
     app.press("id:propose").unwrap();
     app.wait_for("text:Edit cell 1").unwrap();
+    assert_eq!(app.screen().count("id:agent-allow-session").unwrap(), 0);
     assert!(
         app.screen()
             .texts()
@@ -268,15 +289,39 @@ fn run_needs_approval_for_the_same_kernel_even_in_auto_edit() {
             .iter()
             .any(|t| t.contains("fixture-one") && t.contains("original"))
     );
+    assert!(app.shows("Run once"));
+    app.press("id:agent-allow-session").unwrap();
+    app.wait_for("text:Run & allow").unwrap();
     app.press("id:switch-kernel").unwrap();
     app.press("id:agent-accept").unwrap();
     app.wait_for("text:Kernel changed").unwrap();
+    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
     app.press("id:execute").unwrap();
     app.wait_for("text:Run cell 1").unwrap();
     app.press("id:agent-reject").unwrap();
     app.wait_for("text:User declined the request. Do not retry.")
         .unwrap();
     assert!(app.shows("Disconnected"));
+}
+
+#[test]
+fn stale_and_cancelled_runs_do_not_grant_auto_run() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:execute").unwrap();
+    app.wait_for("id:agent-allow-session").unwrap();
+    app.press("id:agent-allow-session").unwrap();
+    app.press("id:cancel-tool").unwrap();
+    app.wait_for("text:cancelled").unwrap();
+    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
+
+    app.press("id:execute").unwrap();
+    app.wait_for("text:Run once").unwrap();
+    app.press("id:agent-allow-session").unwrap();
+    app.press("id:modify").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:Cell changed. Read it again before continuing.")
+        .unwrap();
+    assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
 }
 
 #[test]

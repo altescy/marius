@@ -989,7 +989,12 @@ fn agent_composer_owns_return_and_keeps_the_unsent_draft() {
     let layout = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
     let cell = layout("id:cell-1");
     assert!(cell.origin.x + cell.size.width <= layout("id:agent-panel").origin.x);
+    assert_eq!(app.screen().count("id:agent-close").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-model").unwrap(), 1);
+    assert!(app.shows("Model"));
     app.type_text("id:agent-input", "work").unwrap();
+    assert_eq!(app.screen().count("id:agent-model").unwrap(), 1);
+    assert!(app.shows("Model"));
     app.press_key("shift+enter").unwrap();
     assert!(app.shows("Cell 1 of 1"));
     app.compose("id:agent-input", "仮名").unwrap();
@@ -1001,6 +1006,7 @@ fn agent_composer_owns_return_and_keeps_the_unsent_draft() {
     app.press("id:agent").unwrap();
     app.wait_for("id:agent-send").unwrap();
     app.press("id:agent-attach").unwrap();
+    app.choose_menu_item("Attach cell").unwrap();
     app.wait_for("id:agent-attachment").unwrap();
     app.press("id:agent-attachment").unwrap();
     app.wait_for_gone("id:agent-attachment", Duration::from_secs(1))

@@ -228,6 +228,7 @@ impl Session {
     }
 
     pub fn reset_kernel(self) {
+        self.agent.revoke_auto_run();
         if let Some(id) = self
             .runtime
             .submitted

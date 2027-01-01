@@ -25,8 +25,8 @@ ready to run code, connect to a local or remote kernel.
   for Pyright (autocomplete and type checking), mypy (type checking)
   and Pylint (linting).
 - **[Ask an agent about a notebook](docs/guide.md#work-with-an-agent).**
-  Connect OpenCode or Codex, review cell edits and approve individual runs.
-  Use the cells in the open window, including unsaved changes.
+  Connect OpenCode or Codex, review edits to open cells and approve runs
+  individually or for the current session.
 - **Choose where code runs.** Use an existing Python environment, create
   one with uv or select an installed Jupyter kernel such as Julia or R.
   Connect to a [Jupyter Server](docs/guide.md#jupyter-server) to run code
