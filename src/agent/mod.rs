@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
 };
-pub use program::{Program, Settings};
+pub use program::{LaunchOptions, Program, Settings};
 use rmcp::transport::{
     StreamableHttpServerConfig,
     streamable_http_server::{session::local::LocalSessionManager, tower::StreamableHttpService},
@@ -32,7 +32,10 @@ pub enum Event {
     Ready,
     Models(Models),
     Text(String),
-    Activity(String),
+    Activity {
+        title: String,
+        details: String,
+    },
     Permission {
         description: String,
         allow_once: bool,

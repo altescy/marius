@@ -326,8 +326,6 @@ pub(super) fn header(s: Session) -> impl IntoElement {
         .child(divider())
         .child(
             control("agent", "Toggle agent panel", move || s.toggle_agent())
-                .w(auto())
-                .px(px(9.0))
                 .bg(move || {
                     if s.agent.open.get() {
                         theme::SELECTION
@@ -335,24 +333,19 @@ pub(super) fn header(s: Session) -> impl IntoElement {
                         AdaptiveColor::TRANSPARENT
                     }
                 })
-                .child(
-                    text(move || {
-                        if s.agent.waiting.get() {
-                            "Agent •"
-                        } else {
-                            "Agent"
-                        }
-                    })
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(move || {
-                        if s.agent.waiting.get() {
-                            theme::WARNING
-                        } else {
-                            theme::ACCENT
-                        }
-                    }),
-                ),
+                .child(Icon::Agent.draw(19., theme::ACCENT))
+                .child(when(
+                    move || s.agent.waiting.get(),
+                    || {
+                        view()
+                            .absolute()
+                            .right(px(1.))
+                            .top(px(1.))
+                            .size(px(7.))
+                            .rounded(px(4.))
+                            .bg(theme::WARNING)
+                    },
+                )),
         )
         .child(
             control("commands", "Search commands", move || s.show_palette())

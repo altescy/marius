@@ -1,4 +1,4 @@
-use super::{Mode, Panel, Review, Role, Session};
+use super::{Decision, Mode, Panel, Review, Role, Session};
 use crate::ui::{kernels, session::Row};
 use anyhow::{Context, Result, bail, ensure};
 use marius::{
@@ -22,6 +22,14 @@ pub(super) struct Run {
 
 impl Panel {
     pub(in crate::ui) fn finish_run(self, id: u64, outcome: Option<Outcome>) {
+        self.update_card(id, |card| {
+            card.execution = Some(match outcome {
+                Some(Outcome::Completed) => "Completed",
+                Some(Outcome::Failed) => "Failed",
+                Some(Outcome::Interrupted) => "Interrupted",
+                None => "Disconnected",
+            });
+        });
         self.runs.with(|runs| {
             if let Some(run) = runs.iter_mut().find(|r| r.id == id) {
                 run.state = match outcome {
@@ -218,12 +226,18 @@ async fn review(
         .transpose()?;
     let structural = card.structural;
     let id = card.cell;
+    if let Some((old, new)) = card.changes.take() {
+        card.body = blocking(move || diff(old, new)).await?;
+    }
+    ensure!(
+        !token.is_cancelled() && !reply.is_closed(),
+        "Request expired"
+    );
     if required || mode == Mode::Ask {
-        if let Some((old, new)) = card.changes.take() {
-            card.body = blocking(move || diff(old, new)).await?;
-        }
         let answer = s.agent.confirm(card, token, reply).await;
         ensure!(answer, "User declined the request. Do not retry.");
+    } else {
+        s.agent.record(card, Decision::Automatic);
     }
     ensure!(
         !token.is_cancelled() && !reply.is_closed() && !s.file.busy.get_untracked(),
@@ -251,6 +265,7 @@ async fn review(
 
 async fn perform(
     s: Session,
+    request: u64,
     op: Operation,
     reply: &mut Reply,
     token: &CancellationToken,
@@ -282,6 +297,7 @@ async fn perform(
             let data = outputs(s, query).await?;
             let card = Review::new(
                 s,
+                request,
                 Some(id),
                 "Share output from",
                 "Share",
@@ -293,7 +309,16 @@ async fn perform(
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
-            let answer = a.confirm(card, token, reply).await;
+            ensure!(
+                !token.is_cancelled() && !reply.is_closed(),
+                "Request expired"
+            );
+            let answer = if a.share_outputs.get_untracked() {
+                a.record(card, Decision::Automatic);
+                true
+            } else {
+                a.confirm(card, token, reply).await
+            };
             ensure!(
                 answer && s.index_of(id).is_some(),
                 "Output sharing declined"
@@ -311,11 +336,10 @@ async fn perform(
             if *old == edit.source {
                 return Ok(json!({"status":"unchanged","revision":edit.revision}));
             }
-            let mut card = Review::new(s, Some(r.id), "Edit", "Accept", String::new());
+            let mut card = Review::new(s, request, Some(r.id), "Edit", "Accept", String::new());
             card.changes = Some((old.as_ref().clone(), edit.source.clone()));
             review(s, card, false, reply, token).await?;
             s.replace_source(r, &edit.source);
-            a.push(Role::Activity, "Edited cell");
             return Ok(
                 json!({"status":"applied","cell_id":r.id.0,"revision":r.cell.with_untracked(|c|c.source_revision())}),
             );
@@ -330,6 +354,7 @@ async fn perform(
             };
             let mut card = Review::new(
                 s,
+                request,
                 None,
                 &format!("Insert {} cell at {}", kind_name(kind), index + 1),
                 "Insert",
@@ -338,13 +363,13 @@ async fn perform(
             card.structural = true;
             review(s, card, false, reply, token).await?;
             let id = s.insert_source(index, kind, insert.source, false);
-            a.push(Role::Activity, &format!("Inserted cell {}", index + 1));
             return Ok(json!({"status":"applied","cell_id":id.0,"revision":0}));
         }
         Operation::Delete(cell) => {
             let r = validate(s, cell.cell_id, cell.revision)?;
             let mut card = Review::new(
                 s,
+                request,
                 Some(r.id),
                 "Delete",
                 "Delete",
@@ -353,7 +378,6 @@ async fn perform(
             card.structural = true;
             review(s, card, true, reply, token).await?;
             s.remove_row(s.index_of(r.id).context("Cell removed")?);
-            a.push(Role::Activity, "Deleted cell");
         }
         Operation::Move(change) => {
             let r = row(s, change.cell_id)?;
@@ -362,6 +386,7 @@ async fn perform(
             let to = dest - usize::from(dest > from);
             let mut card = Review::new(
                 s,
+                request,
                 Some(r.id),
                 "Move",
                 "Move",
@@ -370,7 +395,6 @@ async fn perform(
             card.structural = true;
             review(s, card, false, reply, token).await?;
             s.move_row(from, to, true);
-            a.push(Role::Activity, "Moved cell");
         }
         Operation::Run(cell) => {
             let r = validate(s, cell.cell_id, cell.revision)?;
@@ -396,7 +420,7 @@ async fn perform(
             let body = format!("{}\n\n{}", kernels::confirmation(&target).1, source);
             review(
                 s,
-                Review::new(s, Some(r.id), "Run", "Run once", body),
+                Review::new(s, request, Some(r.id), "Run", "Run once", body),
                 true,
                 reply,
                 token,
@@ -407,10 +431,11 @@ async fn perform(
                     && generation == (s.runtime.generation(), s.kernels.selection.get()),
                 "Kernel changed"
             );
-            let id = a.next_id();
+            let id = request;
             if !s.run_approved(r, id) {
                 bail!("Kernel unavailable");
             }
+            a.update_card(id, |card| card.execution = Some("Running"));
             a.runs.with(|runs: &mut VecDeque<Run>| {
                 runs.push_back(Run {
                     id,
@@ -422,7 +447,6 @@ async fn perform(
                     runs.pop_front();
                 }
             });
-            a.push(Role::Activity, "Submitted cell to kernel");
             for _ in 0..40 {
                 if token.is_cancelled() || reply.is_closed() {
                     bail!("Stopped waiting for kernel");
@@ -444,10 +468,54 @@ pub(in crate::ui) async fn handle(
     mut reply: Reply,
     token: CancellationToken,
 ) {
-    let result = perform(s, op, &mut reply, &token)
+    let a = s.agent;
+    let request = a.next_id();
+    let (title, cell) = match &op {
+        Operation::Notebook => ("Inspect notebook", None),
+        Operation::Read(q) => ("Read", Some(q.cell_id)),
+        Operation::List(_) => ("List cells", None),
+        Operation::Diagnostics(q) => ("Diagnostics", q.cell_id),
+        Operation::Output(q) => ("Read output", Some(q.cell_id)),
+        Operation::Edit(q) => ("Edit", Some(q.cell_id)),
+        Operation::Move(q) => ("Move", Some(q.cell_id)),
+        Operation::Insert(_) => ("Insert cell", None),
+        Operation::Delete(q) => ("Delete", Some(q.cell_id)),
+        Operation::Run(q) => ("Run", Some(q.cell_id)),
+        Operation::Status(_) => ("Execution status", None),
+    };
+    let result = perform(s, request, op, &mut reply, &token)
         .await
         .map_err(|e| e.to_string());
     if !token.is_cancelled() {
+        let recorded = if let Err(error) = &result {
+            a.update_card(request, |card| {
+                if !matches!(card.decision, Decision::Rejected | Decision::Cancelled) {
+                    card.error = Some(error.clone());
+                }
+            })
+        } else {
+            a.messages.with_untracked(|messages| {
+                messages
+                    .iter()
+                    .rev()
+                    .any(|m| matches!(&m.role, Role::Activity(card) if card.id == request))
+            })
+        };
+        if !recorded {
+            let body = result
+                .as_ref()
+                .map(|data| {
+                    if let Some(source) = data["source"].as_str() {
+                        source.chars().take(4096).collect()
+                    } else {
+                        format!("{data:#}").chars().take(4096).collect()
+                    }
+                })
+                .unwrap_or_default();
+            let mut card = Review::new(s, request, cell.map(CellId), title, "", body);
+            card.error = result.as_ref().err().cloned();
+            a.record(card, Decision::Completed);
+        }
         let _ = reply.send(result);
     }
 }

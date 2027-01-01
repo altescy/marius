@@ -1,7 +1,7 @@
 use crate::program::{is_executable, system_dirs};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fs, path::PathBuf};
 use tokio::process::Command;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -16,12 +16,105 @@ pub enum Program {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LaunchOptions {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl LaunchOptions {
+    pub fn parse(args: &str, vars: &str) -> Result<Self> {
+        let mut options = Self {
+            args: args
+                .lines()
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            ..Self::default()
+        };
+        for line in vars.lines().filter(|line| !line.trim().is_empty()) {
+            let Some((name, value)) = line.split_once('=') else {
+                anyhow::bail!("Use NAME=value, one per line.")
+            };
+            ensure!(
+                options
+                    .env
+                    .insert(name.trim().to_owned(), value.to_owned())
+                    .is_none(),
+                "Duplicate variable name."
+            );
+        }
+        options.validate()?;
+        Ok(options)
+    }
+    fn validate(&self) -> Result<()> {
+        for (name, value) in &self.env {
+            ensure!(
+                !name.is_empty()
+                    && name.bytes().enumerate().all(|(i, b)| b == b'_'
+                        || b.is_ascii_alphabetic()
+                        || (i > 0 && b.is_ascii_digit())),
+                "Invalid variable name."
+            );
+            ensure!(
+                !name.eq_ignore_ascii_case("JUPYTER_TOKEN"),
+                "JUPYTER_TOKEN is reserved."
+            );
+            ensure!(!value.contains('\0'), "Invalid variable value.");
+        }
+        ensure!(
+            self.args.iter().all(|v| !v.contains('\0')),
+            "Invalid argument."
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Settings {
     pub selected: Program,
     pub custom: Option<Program>,
+    opencode: LaunchOptions,
+    codex: LaunchOptions,
+    custom_env: BTreeMap<String, String>,
 }
 
 impl Settings {
+    pub fn options(&self) -> LaunchOptions {
+        match &self.selected {
+            Program::OpenCode => self.opencode.clone(),
+            Program::Codex => self.codex.clone(),
+            Program::Custom { args, .. } => LaunchOptions {
+                args: args.clone(),
+                env: self.custom_env.clone(),
+            },
+        }
+    }
+
+    pub fn set_options(&mut self, options: LaunchOptions) {
+        match &mut self.selected {
+            Program::OpenCode => self.opencode = options,
+            Program::Codex => self.codex = options,
+            Program::Custom { args, .. } => {
+                *args = options.args;
+                self.custom_env = options.env;
+                self.custom = Some(self.selected.clone());
+            }
+        }
+    }
+
+    pub fn command(&self) -> Result<Command> {
+        let options = self.options();
+        options.validate()?;
+        let mut cmd = self.selected.command()?;
+        if !matches!(self.selected, Program::Custom { .. }) {
+            cmd.args(options.args);
+        }
+        cmd.envs(options.env);
+        Ok(cmd)
+    }
+
     fn path() -> Option<PathBuf> {
         Some(dirs::config_dir()?.join("marius").join("agents.json"))
     }
@@ -136,5 +229,45 @@ impl Program {
             .env("PATH", env::join_paths(dirs)?)
             .env_remove("JUPYTER_TOKEN");
         Ok(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn options_follow_the_agent_and_preserve_argument_boundaries() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"selected":"OpenCode","custom":null}"#).unwrap();
+        let opts = LaunchOptions::parse("--profile\nwork profile", "PROFILE=A=B").unwrap();
+        settings.set_options(opts.clone());
+        settings.selected = Program::Codex;
+        assert_eq!(settings.options(), LaunchOptions::default());
+        settings.selected = Program::Custom {
+            path: std::env::current_exe().unwrap(),
+            args: vec![],
+        };
+        settings.set_options(opts.clone());
+        let cmd = settings.command().unwrap();
+        let cmd = cmd.as_std();
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["--profile", "work profile"]
+        );
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "PROFILE" && v == Some(std::ffi::OsStr::new("A=B")))
+        );
+        settings.selected = Program::OpenCode;
+        assert_eq!(settings.options(), opts);
+        for invalid in [
+            "MISSING",
+            "=foo",
+            "1x=foo",
+            "x=y\nx=z",
+            "JUPYTER_TOKEN=value",
+        ] {
+            assert!(LaunchOptions::parse("", invalid).is_err());
+        }
     }
 }

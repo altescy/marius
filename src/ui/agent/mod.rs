@@ -8,7 +8,7 @@ use marius::{
 };
 use nsh_base::alert_dialog;
 use nsh_core::prelude::*;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -35,10 +35,21 @@ pub(super) enum Mode {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum Decision {
+    Pending,
+    Approved,
+    Rejected,
+    Cancelled,
+    Automatic,
+    Completed,
+    Invoked,
+}
+
+#[derive(Clone, PartialEq)]
 enum Role {
     User,
     Agent,
-    Activity,
+    Activity(Arc<Review>),
     Notice,
 }
 
@@ -57,11 +68,15 @@ struct Review {
     action: &'static str,
     changes: Option<(String, String)>,
     structural: bool,
+    decision: Decision,
+    execution: Option<&'static str>,
+    error: Option<String>,
 }
 
 impl Review {
     fn new(
         s: Session,
+        id: u64,
         cell: Option<CellId>,
         title: &str,
         action: &'static str,
@@ -71,7 +86,10 @@ impl Review {
             .and_then(|id| s.index_of(id))
             .map_or_else(|| title.into(), |i| format!("{title} cell {}", i + 1));
         Self {
-            id: s.agent.next_id(),
+            id,
+            decision: Decision::Pending,
+            execution: None,
+            error: None,
             title,
             cell,
             body,
@@ -83,7 +101,7 @@ impl Review {
 }
 
 type Draft = (String, Vec<(CellId, bool)>);
-type Pending = VecDeque<(Review, oneshot::Sender<bool>)>;
+type Pending = VecDeque<(u64, Option<CellId>, oneshot::Sender<bool>)>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Panel {
@@ -93,6 +111,7 @@ pub(super) struct Panel {
     pub pending: Signal<Option<CellId>>,
     pub waiting: Signal<bool>,
     pub custom: Signal<bool>,
+    edit_custom: Stored<bool>,
     input: ElementRef,
     scroll: ElementRef,
     draft: Signal<String>,
@@ -102,7 +121,7 @@ pub(super) struct Panel {
     loaded: Stored<bool>,
     models: Signal<Models>,
     mode: Signal<Mode>,
-    visible_review: Signal<Option<Review>>,
+    share_outputs: Signal<bool>,
     queue: Stored<Pending>,
     link: Stored<Option<Connection>>,
     turn: Stored<Option<CancellationToken>>,
@@ -122,6 +141,7 @@ impl Panel {
             pending: signal(None),
             waiting: signal(false),
             custom: signal(false),
+            edit_custom: stored(false),
             input: element_ref(),
             scroll: element_ref(),
             draft: signal(String::new()),
@@ -131,7 +151,7 @@ impl Panel {
             loaded: stored(false),
             models: signal(Models::default()),
             mode: signal(Mode::Ask),
-            visible_review: signal(None),
+            share_outputs: signal(false),
             queue: stored(VecDeque::new()),
             link: stored(None),
             turn: stored(None),
@@ -176,11 +196,31 @@ impl Panel {
         }
     }
 
+    fn record(self, mut card: Review, decision: Decision) {
+        card.decision = decision;
+        self.push(Role::Activity(Arc::new(card)), "");
+    }
+
+    fn update_card(self, id: u64, update: impl FnOnce(&mut Review)) -> bool {
+        let mut found = false;
+        self.messages.update(|items| {
+            for m in items.iter_mut().rev() {
+                if let Role::Activity(card) = &mut m.role
+                    && card.id == id
+                {
+                    update(Arc::make_mut(card));
+                    found = true;
+                    return;
+                }
+            }
+        });
+        found
+    }
+
     fn refresh(self) {
-        let next = self.queue.with(|q| q.front().map(|(r, _)| r.clone()));
+        let next = self.queue.with(|q| q.front().map(|(_, cell, _)| *cell));
         self.waiting.set(next.is_some());
-        self.pending.set(next.as_ref().and_then(|r| r.cell));
-        self.visible_review.set(next);
+        self.pending.set(next.flatten());
     }
 
     async fn confirm<T>(
@@ -189,33 +229,38 @@ impl Panel {
         token: &CancellationToken,
         reply: &mut oneshot::Sender<T>,
     ) -> bool {
-        if token.is_cancelled() {
+        if token.is_cancelled() || reply.is_closed() {
             return false;
         }
         let id = card.id;
         let (send, receive) = oneshot::channel();
-        self.queue.with(|q| q.push_back((card, send)));
+        self.queue.with(|q| q.push_back((id, card.cell, send)));
+        self.record(card, Decision::Pending);
         self.refresh();
-        let answer = tokio::select! {
+        let decision = tokio::select! {
             biased;
-            _ = token.cancelled() => false,
-            _ = reply.closed() => false,
-            v = receive => v.unwrap_or(false),
+            _ = token.cancelled() => Decision::Cancelled,
+            _ = reply.closed() => Decision::Cancelled,
+            v = receive => match v {
+                Ok(true)=>Decision::Approved,
+                Ok(false)=>Decision::Rejected,
+                Err(_)=>Decision::Cancelled,
+            }
         };
-        self.queue.with(|q| q.retain(|(r, _)| r.id != id));
+        self.queue.with(|q| q.retain(|(n, _, _)| *n != id));
+        self.update_card(id, |card| card.decision = decision);
         self.refresh();
-        answer
+        decision == Decision::Approved
     }
+
     fn decide(self, id: u64, approve: bool) {
         let item = self.queue.with(|q| {
-            if q.front().is_some_and(|(r, _)| r.id == id) {
-                q.pop_front()
-            } else {
-                None
-            }
+            q.iter()
+                .position(|(n, _, _)| *n == id)
+                .and_then(|i| q.remove(i))
         });
-        if let Some((_, send)) = item {
-            let _ = send.send(approve);
+        if let Some((_, _, tx)) = item {
+            let _ = tx.send(approve);
         }
         self.refresh();
     }
@@ -241,10 +286,12 @@ impl Panel {
         self.phase.set(Phase::Offline);
         self.models.set(Models::default());
         self.mode.set(Mode::Ask);
+        self.share_outputs.set(false);
         self.runs.with(VecDeque::clear);
     }
 
     fn reset(self) {
+        self.custom.set(false);
         self.disconnect();
         self.messages.set(vec![]);
         self.attachments.set(vec![]);
@@ -259,6 +306,7 @@ impl Panel {
     }
 
     fn configure(self, program: Program) {
+        self.custom.set(false);
         self.disconnect();
         self.messages.set(vec![]);
         self.settings.update(|settings| {
@@ -301,6 +349,7 @@ impl Session {
                     })
                     .await
                         && a.phase.get_untracked() == Phase::Offline
+                        && !a.custom.get_untracked()
                         && a.settings.get_untracked() == Settings::default()
                     {
                         a.settings.set(settings);
@@ -348,9 +397,9 @@ impl Session {
 
     async fn prepare_agent(self, settings: Settings, generation: u64, prompt: Option<Draft>) {
         let a = self.agent;
-        let program = settings.selected.clone();
+        let launch = settings.clone();
         let setup = blocking(move || -> anyhow::Result<_> {
-            Ok((program.command()?, tempfile::tempdir()?))
+            Ok((launch.command()?, tempfile::tempdir()?))
         })
         .await;
         if a.generation.get() != generation {
@@ -368,29 +417,42 @@ impl Session {
                 return;
             }
         };
+        let env = settings.options().env;
         let description = format!(
-            "{} {:?}\nWorking folder: {}\n\n\
-                This agent can read all cells and diagnostics in this notebook, including unsaved text. \
-                Data may go to its model provider. Output sharing and kernel runs need approval. \
-                The agent's own file, network and shell access depends on its settings. \
-                Only connect trusted programs.",
+            "{} {:?}\nWorking folder: {}{}\n\n\
+             Only connect trusted programs. This agent can read unsaved cells and diagnostics and send data to its provider. \
+             Its own tools may access files, the network or a shell.\n\n\
+             Share text output previews for this connection? Kernel runs always require approval.",
             command.as_std().get_program().to_string_lossy(),
             command.as_std().get_args().collect::<Vec<_>>(),
-            dir.path().display()
+            dir.path().display(),
+            if env.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nEnvironment: {}",
+                    env.into_keys().collect::<Vec<_>>().join(", ")
+                )
+            }
         );
         let result = alert_dialog()
             .title(format!("Connect {}?", settings.selected.name()))
             .description(description)
             .cancel("cancel", "Cancel")
-            .action("connect", "Connect")
+            .action("connect", "Ask each time")
+            .action("share", "Connect & share outputs")
             .show()
             .await;
         if a.generation.get() != generation {
             return;
         }
-        if !matches!(result,Ok(r) if r.action.as_deref()==Some("connect")) {
-            a.phase.set(Phase::Offline);
-            return;
+        match result.ok().and_then(|r| r.action).as_deref() {
+            Some("connect") => a.share_outputs.set(false),
+            Some("share") => a.share_outputs.set(true),
+            _ => {
+                a.phase.set(Phase::Offline);
+                return;
+            }
         }
         spawn(async move {
             let _ = blocking(move || settings.save()).await;
@@ -434,7 +496,10 @@ impl Session {
                 Event::Text(text) if a.phase.get_untracked() == Phase::Working => {
                     a.push(Role::Agent, &text)
                 }
-                Event::Activity(title) => a.push(Role::Activity, &title),
+                Event::Activity { title, details } => a.record(
+                    Review::new(self, a.next_id(), None, &title, "", details),
+                    Decision::Invoked,
+                ),
                 Event::Tool(op, reply) => {
                     if let Some(token) = a.turn.get() {
                         spawn(tools::handle(self, op, reply, token));
@@ -448,6 +513,7 @@ impl Session {
                     if let Some(token) = a.turn.get() {
                         let card = Review::new(
                             self,
+                            a.next_id(),
                             None,
                             "External agent permission",
                             if allow_once { "Allow once" } else { "" },

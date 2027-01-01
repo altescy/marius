@@ -47,7 +47,63 @@ fn models(options: Vec<SessionConfigOption>) -> Models {
 #[derive(Default)]
 struct Session {
     id: Option<SessionId>,
-    calls: HashMap<ToolCallId, (String, Option<serde_json::Value>)>,
+    calls: HashMap<ToolCallId, Call>,
+}
+
+#[derive(Default, Clone)]
+struct Call {
+    title: String,
+    name: Option<String>,
+    input: Option<serde_json::Value>,
+    mcp: bool,
+}
+
+fn notebook_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_notebook"
+            | "list_cells"
+            | "read_cell"
+            | "read_output"
+            | "get_diagnostics"
+            | "insert_cell"
+            | "edit_cell"
+            | "delete_cell"
+            | "move_cell"
+            | "run_cell"
+            | "get_execution_status"
+    )
+}
+
+impl Call {
+    // Never use the human-readable title alone to grant permission.
+    fn notebook(&self) -> bool {
+        if self.mcp
+            && let Some(input) = &self.input
+        {
+            return input["server"] == "marius"
+                && input["tool"].as_str().is_some_and(notebook_tool);
+        }
+        self.name.as_deref().is_some_and(|name| {
+            self.title == name && name.strip_prefix("marius_").is_some_and(notebook_tool)
+        })
+    }
+    fn matches_request(&self, fields: &ToolCallUpdateFields) -> bool {
+        self.notebook()
+            && (self.mcp
+                || (fields.name.is_some()
+                    && fields.raw_input.is_some()
+                    && fields.kind == Some(ToolKind::Other)))
+            && fields
+                .name
+                .as_ref()
+                .is_none_or(|name| Some(name) == self.name.as_ref())
+            && fields.title.as_ref().is_none_or(|t| t == &self.title)
+            && fields
+                .raw_input
+                .as_ref()
+                .is_none_or(|v| Some(v) == self.input.as_ref())
+    }
 }
 
 async fn permission(
@@ -59,7 +115,7 @@ async fn permission(
     let Some(turn) = events.active() else {
         return cancel;
     };
-    let (previous_title, previous_input) = {
+    let previous = {
         let session = session.lock().unwrap();
         if session.id.as_ref() != Some(&req.session_id) {
             return cancel;
@@ -71,16 +127,27 @@ async fn permission(
             .unwrap_or_default()
     };
     let fields = req.tool_call.fields;
-    let title = fields.title.or(fields.name).unwrap_or(previous_title);
+    // Dispatch to our MCP endpoint, which independently checks every operation.
+    // Never persist an agent-side approval, even for a trusted notebook tool.
+    let mcp_approval = req.meta.as_ref().is_some_and(|meta| {
+        meta.get("is_mcp_tool_approval").and_then(|v| v.as_bool()) == Some(true)
+    });
+    let notebook = previous.mcp == mcp_approval && previous.matches_request(&fields);
+    let title = fields.title.or(fields.name).unwrap_or(previous.title);
     let details = fields
         .raw_input
-        .or(previous_input)
+        .or(previous.input)
         .map(|v| v.to_string())
         .unwrap_or_default();
     let allow = req
         .options
         .iter()
         .find(|o| o.kind == PermissionOptionKind::AllowOnce);
+    if notebook && let Some(option) = allow {
+        return RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
+            SelectedPermissionOutcome::new(option.option_id.clone()),
+        ));
+    }
     let (reply, rx) = oneshot::channel();
     let allow_once = allow.is_some() && (!details.is_empty() || !title.is_empty());
     let description = if allow_once {
@@ -158,12 +225,26 @@ pub(super) async fn run(
                         }
                     }
                     SessionUpdate::ToolCall(call) if updates.active().is_some() => {
-                        track
-                            .lock()
-                            .unwrap()
-                            .calls
-                            .insert(call.tool_call_id, (call.title.clone(), call.raw_input));
-                        updates.send(Event::Activity(call.title)).await
+                        let info = Call {
+                            title: call.title,
+                            name: call.name,
+                            input: call.raw_input,
+                            mcp: call.meta.as_ref().is_some_and(|meta| {
+                                meta.get("is_mcp_tool_call").and_then(|v| v.as_bool()) == Some(true)
+                            }),
+                        };
+                        let external = (!info.notebook()).then(|| Event::Activity {
+                            title: info.title.clone(),
+                            details: info
+                                .input
+                                .as_ref()
+                                .map(|input| input.to_string().chars().take(4096).collect())
+                                .unwrap_or_default(),
+                        });
+                        track.lock().unwrap().calls.insert(call.tool_call_id, info);
+                        if let Some(event) = external {
+                            updates.send(event).await;
+                        }
                     }
                     SessionUpdate::ToolCallUpdate(change) => {
                         let mut session = track.lock().unwrap();
@@ -173,14 +254,15 @@ pub(super) async fn run(
                             Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
                         ) {
                             session.calls.remove(&change.tool_call_id);
-                        } else if let Some((title, input)) =
-                            session.calls.get_mut(&change.tool_call_id)
-                        {
+                        } else if let Some(call) = session.calls.get_mut(&change.tool_call_id) {
                             if let Some(t) = fields.title {
-                                *title = t;
+                                call.title = t;
                             }
                             if fields.raw_input.is_some() {
-                                *input = fields.raw_input;
+                                call.input = fields.raw_input;
+                            }
+                            if fields.name.is_some() {
+                                call.name = fields.name;
                             }
                         }
                     }
@@ -306,4 +388,42 @@ async fn converse(
         events.send(Event::Finished(failed)).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn an_approval_needs_a_known_tool_and_consistent_call_data() {
+        let mut call = Call {
+            title: "marius_read_cell".into(),
+            ..Default::default()
+        };
+        let mut update = ToolCallUpdateFields::default();
+        assert!(!call.matches_request(&update));
+        call.name = Some(call.title.clone());
+        assert!(!call.matches_request(&update));
+        call.input = Some(json!({"cell_id":1}));
+        update.name = call.name.clone();
+        update.raw_input = call.input.clone();
+        update.kind = Some(ToolKind::Other);
+        assert!(call.matches_request(&update));
+        update.kind = Some(ToolKind::Execute);
+        assert!(!call.matches_request(&update));
+        update.kind = Some(ToolKind::Other);
+        update.name = Some("shell".into());
+        assert!(!call.matches_request(&update));
+        let mut codex = Call {
+            mcp: true,
+            input: Some(json!({"server":"marius","tool":"edit_cell"})),
+            ..Default::default()
+        };
+        update = ToolCallUpdateFields::default();
+        assert!(codex.matches_request(&update));
+        codex.input = Some(json!({"server":"another","tool":"edit_cell"}));
+        assert!(!codex.matches_request(&update));
+        codex.input = Some(json!({"server":"marius","tool":"shell"}));
+        assert!(!codex.matches_request(&update));
+    }
 }

@@ -74,7 +74,7 @@ mod live {
     #[ignore = "requires MARIUS_TEST_AGENT, MARIUS_TEST_PYTHON and loopback sockets"]
     fn agent_notebook_round_trip() {
         let mut app = launch(Root::of::<AgentNotebook>());
-        app.wait_for_within("text:Connected", Duration::from_secs(30))
+        app.wait_for_within("id:agent-ready", Duration::from_secs(30))
             .unwrap();
         app.type_text(
             "id:agent-input",
@@ -88,20 +88,15 @@ mod live {
             app.wait(Duration::from_millis(80)).unwrap();
             if app.screen().count("id:agent-review").unwrap() > 0 {
                 if app.shows("External agent permission") {
-                    assert!(
-                        app.screen()
-                            .texts()
-                            .iter()
-                            .any(|text| text.contains("marius"))
-                    );
+                    panic!("unexpected double permission");
                 }
                 for title in ["Edit cell 1", "Run cell 1", "Share output from cell 1"] {
-                    if app.shows(title) {
+                    if app.shows(title) && !accepted.contains(&title) {
                         accepted.push(title);
                     }
                 }
                 app.press("id:agent-accept").unwrap();
-            } else if app.shows("Connected") {
+            } else if app.screen().count("id:agent-ready").unwrap() > 0 {
                 break;
             }
         }
@@ -109,8 +104,9 @@ mod live {
             accepted,
             ["Edit cell 1", "Run cell 1", "Share output from cell 1"]
         );
-        assert!(app.shows("Connected"));
+        assert!(app.screen().count("id:agent-ready").unwrap() > 0);
         assert!(app.shows("42"));
+        assert!(app.shows("Approved · Completed"));
         assert!(
             app.screen()
                 .texts()
@@ -118,7 +114,7 @@ mod live {
                 .any(|s| s.contains("blocks") && s.contains("42"))
         );
         app.press("id:agent-new").unwrap();
-        app.wait_for("text:Disconnected").unwrap();
+        app.wait_for("id:agent-offline").unwrap();
     }
 }
 
@@ -137,6 +133,7 @@ fn ToolRequests() -> impl IntoElement {
         let s = Session::new(workspace, workspace.take());
         s.apply_kernel(super::super::kernels::Choice::Python("fixture-one".into()));
         s.toggle_agent();
+        s.agent.phase.set(super::super::agent::Phase::Ready);
         let result = signal(String::new());
         let active = stored(CancellationToken::new());
         let request = move |id: &'static str, op: Operation| {
@@ -226,10 +223,21 @@ fn edit_review_rechecks_source_and_permissions() {
             .iter()
             .any(|t| t.contains("-original") && t.contains("+replacement"))
     );
+    assert_eq!(app.screen().count("id:agent-chat").unwrap(), 1);
     app.press("id:agent-mode").unwrap();
     app.choose_menu_item("Read only").unwrap();
     app.press("id:agent-accept").unwrap();
     app.wait_for("text:Notebook permissions changed").unwrap();
+    app.wait_for("text:Approved · Failed").unwrap();
+    app.press("id:agent-details").unwrap();
+    app.wait_for("id:agent-detail-body").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.contains("+replacement"))
+    );
+    app.press("id:agent-details").unwrap();
     app.press("id:propose").unwrap();
     app.wait_for("text:Notebook is read only").unwrap();
     app.press("id:agent-mode").unwrap();
@@ -284,6 +292,7 @@ fn auto_edit_still_reviews_deletion_and_output() {
     app.wait_for("text:User declined the request. Do not retry.")
         .unwrap();
     assert!(app.shows("replacement"));
+    assert!(app.shows("Rejected"));
     app.press("id:share").unwrap();
     app.wait_for("text:Share output from cell 1").unwrap();
     app.press("id:agent-reject").unwrap();
@@ -293,4 +302,33 @@ fn auto_edit_still_reviews_deletion_and_output() {
     app.press("id:cancel-tool").unwrap();
     app.wait_for("text:cancelled").unwrap();
     assert_eq!(app.screen().count("id:agent-review").unwrap(), 0);
+}
+
+#[test]
+fn output_permission_only_lasts_for_one_connection() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Share output previews").unwrap();
+    app.press("id:share").unwrap();
+    app.wait_for("text:shared").unwrap();
+    assert!(app.shows("Auto"));
+    assert_eq!(app.screen().count("id:agent-review").unwrap(), 0);
+    app.press("id:agent-new").unwrap();
+    app.wait_for("id:agent-offline").unwrap();
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 0);
+    app.press("id:share").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+}
+
+#[test]
+fn launch_options_reject_invalid_environment_without_saving() {
+    let mut app = launch(crate::root());
+    app.press("id:agent").unwrap();
+    app.press("id:agent-options").unwrap();
+    app.wait_for("id:agent-env").unwrap();
+    app.type_text("id:agent-env", "missing_equals").unwrap();
+    app.press("id:custom-save").unwrap();
+    app.wait_for("text:Use NAME=value, one per line.").unwrap();
+    app.press("id:custom-cancel").unwrap();
+    app.wait_for("id:agent-input").unwrap();
 }
