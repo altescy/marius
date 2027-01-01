@@ -225,7 +225,7 @@ impl Events {
     }
 
     #[tool(
-        description = "Poll an execution_id only while status is running (poll_required is true). Stop polling on any other status.",
+        description = "Only while status is running (poll_required is true), wait up to 3 seconds for the execution_id to finish. Await one call at a time. Stop on any other status.",
         annotations(read_only_hint = true)
     )]
     async fn get_execution_status(&self, Parameters(run): Parameters<Execution>) -> Response {

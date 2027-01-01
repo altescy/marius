@@ -160,16 +160,20 @@ mod live {
         assert!(app.screen().count("id:agent-ready").unwrap() > 0);
         assert!(app.shows("42"));
         assert_eq!(app.shows("Session · Completed"), !preapproved);
-        assert_eq!(
-            app.screen().count("text:Auto · Completed").unwrap(),
-            if preapproved { 2 } else { 1 }
-        );
+        assert_eq!(app.screen().count("text:Auto · Completed").unwrap(), 1);
         assert_eq!(
             app.screen().count("id:agent-history").unwrap(),
-            5,
+            if preapproved { 4 } else { 5 },
             "{:?}",
             app.screen().texts()
         );
+        if preapproved {
+            app.wait_for("text:2 cell runs").unwrap();
+            app.press("id:agent-group").unwrap();
+            app.wait_for("text:Run cell 1").unwrap();
+            app.wait_for("text:Run cell 2").unwrap();
+            app.press("id:agent-group").unwrap();
+        }
         assert_eq!(app.screen().count("id:agent-spinner").unwrap(), 0);
         app.press("id:agent-stop-auto").unwrap();
         assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
@@ -218,11 +222,12 @@ fn SlowAgentRun() -> impl IntoElement {
             assert_eq!(run["status"], "running");
             assert_eq!(run["poll_required"], true);
             let id = run["execution_id"].as_u64().unwrap();
-            let mut status = run;
-            while status["poll_required"] == true {
-                timer(Duration::from_millis(500)).await;
-                status = request(Operation::Status(id)).await;
-            }
+            let status = loop {
+                let status = request(Operation::Status(id)).await;
+                if status["poll_required"] == false {
+                    break status;
+                }
+            };
             assert_eq!(status["status"], "failed");
             assert_eq!(status["poll_required"], false);
             result.set("Polling finished".into());
@@ -243,6 +248,16 @@ fn slow_agent_run_stops_polling_on_failure() {
     app.wait_for_within("text:Polling finished", Duration::from_secs(35))
         .unwrap();
     assert!(app.shows("Approved · Failed"));
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 1);
+    app.press("id:agent-details").unwrap();
+    app.wait_for("text:Cell 1 · failed").unwrap();
+    app.press("id:agent-raw").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.contains("\"failed\""))
+    );
 }
 
 #[component]
@@ -299,6 +314,7 @@ fn ToolRequests() -> impl IntoElement {
             .child(execute("failed-wrapper",ToolState::Failed,json!([{"tool":"marius.list_cells","status":"completed"}])))
             .child(request("inspect", Operation::Notebook))
             .child(request("permissions", Operation::Notebook))
+            .child(request("unknown-run", Operation::Status(999)))
             .child(request(
                 "list",
                 Operation::List(Page {
@@ -434,6 +450,57 @@ fn auto_run_can_be_granted_before_a_run_and_revoked() {
         app.choose_menu_item(choice).unwrap();
         assert_eq!(app.screen().count("id:agent-stop-auto").unwrap(), 0);
     }
+}
+
+#[test]
+fn consecutive_reads_expand_and_keep_individual_results() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    for id in ["inspect", "list", "diagnose"] {
+        app.press(&format!("id:{id}")).unwrap();
+        app.wait_for("text:shared").unwrap();
+    }
+    app.wait_for("text:3 calls").unwrap();
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 1);
+    assert!(!app.shows("List cells"));
+    app.press("id:agent-group").unwrap();
+    app.wait_for("text:List cells").unwrap();
+    assert_eq!(app.screen().count("id:agent-raw").unwrap(), 3);
+    app.press("text:List cells").unwrap();
+    app.wait_for("id:agent-go-to-cell").unwrap();
+    app.press("id:inspect").unwrap();
+    app.wait_for("text:4 calls").unwrap();
+    assert_eq!(app.screen().count("id:agent-go-to-cell").unwrap(), 1);
+    app.press("id:agent-group").unwrap();
+    app.press("id:unknown-run").unwrap();
+    app.wait_for("text:Failed").unwrap();
+    assert!(app.shows("Execution status"));
+    app.press("id:list").unwrap();
+    app.wait_for("text:List cells").unwrap();
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 3);
+}
+
+#[test]
+fn only_automatic_output_reads_are_grouped() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Share output previews").unwrap();
+    for _ in 0..2 {
+        app.press("id:share").unwrap();
+        app.wait_for("text:shared").unwrap();
+    }
+    app.wait_for("text:2 output reads").unwrap();
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Share output previews").unwrap();
+    app.press("id:share").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:Approved").unwrap();
+    app.press("id:share").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+    app.press("id:agent-reject").unwrap();
+    app.wait_for("text:Rejected").unwrap();
+    assert!(app.shows("2 output reads"));
+    assert_eq!(app.screen().count("id:agent-history").unwrap(), 3);
 }
 
 #[test]

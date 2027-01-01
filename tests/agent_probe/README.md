@@ -88,6 +88,7 @@ cells and edits the first without a separate read. It checks the polling
 hint on each run before continuing to the next operation. One case
 grants session permission on the first run card. The other grants it from
 the composer before sending. Both check that the second cell uses the first
-cell's value, its approved output reaches the conversation and each tool
-has one history card. They then revoke auto-run.
+cell's value and its approved output reaches the conversation. Preapproved
+runs share an expandable group with both run cards inside. A run approved
+on its own card keeps that decision visible. Both cases then revoke auto-run.
 Model reasoning and provider sign-in are outside this test.

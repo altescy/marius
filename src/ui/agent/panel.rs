@@ -412,14 +412,154 @@ fn progress(a: Panel) -> impl IntoElement {
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Batch {
+    Inspect,
+    Output,
+    Run,
+}
+
+impl Review {
+    fn batch(&self) -> Option<Batch> {
+        if self.error.is_some() {
+            return None;
+        }
+        match (self.tool?, self.decision) {
+            (
+                "get_notebook" | "list_cells" | "read_cell" | "get_diagnostics",
+                Decision::Completed,
+            ) => Some(Batch::Inspect),
+            ("read_output", Decision::Automatic) => Some(Batch::Output),
+            ("run_cell", Decision::Automatic) if self.execution == Some("Completed") => {
+                Some(Batch::Run)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Entry {
+    Message(usize),
+    Batch(Batch, Vec<Arc<Review>>),
+}
+
+// Keep every original call in the transcript for ACP wrapper matching and
+// inspection. Only collapse adjacent successes in the presentation.
+fn history(messages: &[Message]) -> Vec<Entry> {
+    let mut rows = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        if let Role::Activity(card) = &message.role {
+            if card.poll_for.is_some()
+                && card.error.is_none()
+                && matches!(card.decision, Decision::Running | Decision::Completed)
+            {
+                continue;
+            }
+            if let Some(kind) = card.batch() {
+                if let Some(Entry::Batch(previous, cards)) = rows.last_mut()
+                    && *previous == kind
+                {
+                    cards.push(card.clone());
+                } else {
+                    rows.push(Entry::Batch(kind, vec![card.clone()]));
+                }
+                continue;
+            }
+        }
+        rows.push(Entry::Message(index));
+    }
+    rows
+}
+
+fn batch(s: Session, kind: Batch, cards: impl Fn() -> Vec<Arc<Review>> + Copy + 'static) -> View {
+    let expanded = signal(false);
+    let icon = match kind {
+        Batch::Inspect => Icon::Notebook,
+        Batch::Output => Icon::Contents,
+        Batch::Run => Icon::Play,
+    };
+    let count = computed(move || cards().len());
+    let header = control("agent-group", "Toggle tool calls", move || {
+        expanded.update(|v| *v = !*v)
+    })
+    .w_full()
+    .h(px(38.))
+    .gap(px(8.))
+    .px(px(10.))
+    .child(dynamic(move || {
+        if expanded.get() {
+            Icon::Chevron
+        } else {
+            Icon::Right
+        }
+        .draw(14., theme::TEXT_SECONDARY)
+    }))
+    .child(icon.draw(14., theme::ACCENT))
+    .child(
+        text(move || match kind {
+            Batch::Inspect => "Inspected notebook".into(),
+            Batch::Output => format!("{} output reads", count.get()),
+            Batch::Run => format!("{} cell runs", count.get()),
+        })
+        .flex_1()
+        .truncate()
+        .text_color(theme::TEXT)
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM),
+    )
+    .child(
+        text(move || match kind {
+            Batch::Inspect => format!("{} calls", count.get()),
+            Batch::Output => "Auto".into(),
+            Batch::Run => "Auto · Completed".into(),
+        })
+        .text_color(theme::TEXT_SECONDARY)
+        .text_size(px(11.)),
+    );
+    view()
+        .test_id("agent-history")
+        .bg(theme::SURFACE_SUBTLE)
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::BORDER)
+        .child(header)
+        .child(when(
+            move || expanded.get(),
+            move || {
+                view().px(px(6.)).pb(px(6.)).gap(px(4.)).child(each(
+                    cards,
+                    |card| card.id,
+                    move |card, _| dynamic(move || review(s, card.get())),
+                ))
+            },
+        ))
+}
+
 fn messages(s: Session) -> impl IntoElement {
     let a = s.agent;
     let entries = each(
-        move || a.messages.with(|m| (0..m.len()).collect::<Vec<_>>()),
-        |i| *i,
-        move |index, _| {
-            let msg = computed(move || a.messages.with(|m| m.get(index.get()).cloned()));
-            dynamic(move || msg.get().map(|m| message(s, m)))
+        move || a.messages.with(|m| history(m)),
+        |entry| match entry {
+            Entry::Message(index) => (None, *index as u64),
+            Entry::Batch(_, cards) => (Some(cards.len() > 1), cards[0].id),
+        },
+        move |entry, _| match entry.get_untracked() {
+            Entry::Message(index) => {
+                let msg = computed(move || a.messages.with(|m| m.get(index).cloned()));
+                dynamic(move || msg.get().map(|m| message(s, m))).into_element()
+            }
+            Entry::Batch(kind, initial) => {
+                let cards = move || match entry.get() {
+                    Entry::Batch(_, cards) => cards,
+                    Entry::Message(_) => unreachable!(),
+                };
+                if initial.len() == 1 {
+                    dynamic(move || review(s, cards()[0].clone())).into_element()
+                } else {
+                    batch(s, kind, cards).into_element()
+                }
+            }
         },
     );
     let content = view()
@@ -541,6 +681,55 @@ fn detail(s: Session, row: &details::Detail) -> View {
             )
         }
     }
+}
+
+fn status_checks(s: Session, id: u64, raw: bool) -> impl IntoElement {
+    let checks = computed(move || {
+        s.agent.messages.with(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| match &message.role {
+                    Role::Activity(c)
+                        if c.poll_for == Some(id)
+                            && c.error.is_none()
+                            && c.decision == Decision::Completed =>
+                    {
+                        Some(c.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    dynamic(move || {
+        let checks = checks.get();
+        if checks.is_empty() {
+            return None;
+        }
+        let n = checks.len();
+        let label = if n == 1 {
+            "1 status check".into()
+        } else {
+            format!("{n} status checks")
+        };
+        let mut rows = view().gap(px(6.)).child(
+            text(label)
+                .text_size(px(11.))
+                .text_color(theme::TEXT_SECONDARY),
+        );
+        for check in checks {
+            if raw {
+                if let Some(data) = &check.raw {
+                    rows = rows.child(snippet(data.to_string()));
+                }
+            } else {
+                for row in &check.rows {
+                    rows = rows.child(detail(s, row));
+                }
+            }
+        }
+        Some(rows)
+    })
 }
 
 fn review(s: Session, card: Arc<Review>) -> View {
@@ -670,6 +859,9 @@ fn review(s: Session, card: Arc<Review>) -> View {
                     if !details.body.is_empty() {
                         content = content.child(snippet(details.body.clone()));
                     }
+                }
+                if details.execution.is_some() {
+                    content = content.child(status_checks(s, id, raw.get()));
                 }
                 scroll()
                     .test_id("agent-detail-body")

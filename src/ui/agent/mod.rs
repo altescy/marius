@@ -134,6 +134,7 @@ struct Review {
     offer_auto_run: bool,
     decision: Decision,
     execution: Option<&'static str>,
+    poll_for: Option<u64>,
     error: Option<String>,
 }
 
@@ -153,6 +154,7 @@ impl Review {
             id,
             decision: Decision::Pending,
             execution: None,
+            poll_for: None,
             error: None,
             title,
             cell,
@@ -285,6 +287,7 @@ impl Panel {
     fn record(self, mut card: Review, decision: Decision) {
         card.decision = decision;
         let id = card.id;
+        let poll = card.poll_for.is_some();
         let card = Arc::new(card);
         self.messages.update(|items| {
             if let Some(item) = items
@@ -300,7 +303,7 @@ impl Panel {
                 });
             }
         });
-        if self.open.get_untracked() {
+        if !poll && self.open.get_untracked() {
             self.scroll.scroll_to_end(false);
         }
     }

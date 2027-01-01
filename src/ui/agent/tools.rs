@@ -104,27 +104,45 @@ enum Policy {
     Run,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Run {
     id: u64,
     cell: CellId,
     revision: u64,
-    state: &'static str,
+    state: tokio::sync::watch::Sender<&'static str>,
 }
 
 impl Run {
-    fn running(&self) -> bool {
-        self.state == "running"
-    }
-
     fn status(&self) -> Value {
+        let state = *self.state.borrow();
         json!({
             "execution_id": self.id,
             "cell_id": self.cell.0,
             "revision": self.revision,
-            "status": self.state,
-            "poll_required": self.running(),
+            "status": state,
+            "poll_required": state == "running",
         })
+    }
+
+    // A client may immediately ask again while the kernel is busy. Wake all
+    // waiters on completion, even if the run finishes before they subscribe.
+    async fn wait(
+        &self,
+        limit: Duration,
+        reply: &mut Reply,
+        token: &CancellationToken,
+    ) -> Result<Value> {
+        let mut state = self.state.subscribe();
+        if *state.borrow_and_update() == "running" {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => bail!("Stopped waiting for kernel"),
+                _ = reply.closed() => bail!("Stopped waiting for kernel"),
+                _ = state.changed() => {},
+                _ = timer(limit) => {},
+            }
+        }
+        Ok(self.status())
     }
 }
 
@@ -139,20 +157,20 @@ impl Panel {
             });
         });
         self.runs.with(|runs| {
-            if let Some(run) = runs.iter_mut().find(|r| r.id == id) {
-                run.state = match outcome {
+            if let Some(run) = runs.iter().find(|r| r.id == id) {
+                run.state.send_replace(match outcome {
                     Some(Outcome::Completed) => "completed",
                     Some(Outcome::Failed) => "failed",
                     Some(Outcome::Interrupted) => "interrupted",
                     None => "disconnected",
-                };
+                });
             }
         });
     }
 
     fn run(self, id: u64) -> Result<Run> {
         self.runs
-            .with(|runs| runs.iter().find(|r| r.id == id).copied())
+            .with(|runs| runs.iter().find(|r| r.id == id).cloned())
             .context("Unknown execution ID")
     }
 }
@@ -462,7 +480,9 @@ async fn perform(
             ensure!(s.index_of(id).is_some(), "Cell removed");
             return Ok(data);
         }
-        Operation::Status(id) => return Ok(a.run(id)?.status()),
+        Operation::Status(id) => {
+            return a.run(id)?.wait(Duration::from_secs(3), reply, token).await;
+        }
         // Check permissions before revisions or kernel availability to avoid
         // suggesting a retry for an operation that is not allowed.
         _ if a.mode.get_untracked() == Mode::ReadOnly => {
@@ -576,23 +596,13 @@ async fn perform(
                     id,
                     cell: r.id,
                     revision: cell.revision,
-                    state: "running",
+                    state: tokio::sync::watch::Sender::new("running"),
                 });
                 if runs.len() > 32 {
                     runs.pop_front();
                 }
             });
-            for _ in 0..40 {
-                if token.is_cancelled() || reply.is_closed() {
-                    bail!("Stopped waiting for kernel");
-                }
-                let run = a.run(id)?;
-                if !run.running() {
-                    return Ok(run.status());
-                }
-                timer(Duration::from_millis(100)).await;
-            }
-            return Ok(a.run(id)?.status());
+            return a.run(id)?.wait(Duration::from_secs(4), reply, token).await;
         }
     }
     Ok(json!({"status":"applied"}))
@@ -623,10 +633,11 @@ pub(in crate::ui) async fn handle(
         return;
     }
     a.progress.set(Progress::Tools);
-    a.record(
-        Review::new(s, request, cell.map(CellId), title, "", String::new()),
-        Decision::Running,
-    );
+    let mut card = Review::new(s, request, cell.map(CellId), title, "", String::new());
+    if let Operation::Status(id) = &op {
+        card.poll_for = Some(*id);
+    }
+    a.record(card, Decision::Running);
     let result = perform(s, request, op, &mut reply, &token).await;
     a.update_card(request, |card| {
         card.tool = Some(tool);
@@ -659,6 +670,54 @@ pub(in crate::ui) async fn handle(
 mod tests {
     use super::*;
 
+    fn running() -> Run {
+        Run {
+            id: 2,
+            cell: CellId(4),
+            revision: 5,
+            state: tokio::sync::watch::Sender::new("running"),
+        }
+    }
+
+    #[tokio::test]
+    async fn status_wait_is_bounded_and_wakes_on_completion() {
+        let run = running();
+        let (mut reply, _rx) = tokio::sync::oneshot::channel();
+        let token = CancellationToken::new();
+        let status = run.wait(Duration::ZERO, &mut reply, &token).await.unwrap();
+        assert_eq!(status["poll_required"], true);
+        let limit = Duration::from_secs(3);
+        {
+            let mut wait = std::pin::pin!(run.wait(limit, &mut reply, &token));
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            run.state.send_replace("completed");
+            assert!(futures_util::poll!(&mut wait).is_ready());
+        }
+        let mut finished = std::pin::pin!(run.wait(limit, &mut reply, &token));
+        assert!(futures_util::poll!(&mut finished).is_ready());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_status_wait_leaves_the_kernel_run_alone() {
+        let run = running();
+        for close in [true, false] {
+            let (mut reply, rx) = tokio::sync::oneshot::channel();
+            let token = CancellationToken::new();
+            let mut wait = std::pin::pin!(run.wait(Duration::from_secs(3), &mut reply, &token));
+            assert!(futures_util::poll!(&mut wait).is_pending());
+            if close {
+                drop(rx);
+            } else {
+                token.cancel();
+            }
+            assert!(matches!(
+                futures_util::poll!(&mut wait),
+                std::task::Poll::Ready(Err(_))
+            ));
+            assert_eq!(run.status()["status"], "running");
+        }
+    }
+
     #[test]
     fn complete_previews_preserve_source_at_the_unicode_limit() {
         let exact = "日🦀".repeat(80);
@@ -680,12 +739,8 @@ mod tests {
             "interrupted",
             "disconnected",
         ] {
-            let run = Run {
-                id: 2,
-                cell: CellId(4),
-                revision: 5,
-                state,
-            };
+            let run = running();
+            run.state.send_replace(state);
             let status = run.status();
             assert_eq!(status["execution_id"], 2);
             assert_eq!(status["status"], state);

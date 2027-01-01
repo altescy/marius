@@ -269,7 +269,10 @@ Drag the panel's left edge to adjust its width.
 
 A spinner in the conversation shows when Marius is connecting, waiting for a
 reply or receiving a response. Agents that report thinking show a **Thinking…**
-indicator. Tool cards update in place as calls progress. Expand a card to see
+indicator. Tool cards update in place as calls progress. Consecutive notebook
+inspections, automatic output reads and successful automatic runs each form
+expandable groups. Reviews, edits and failures keep their own cards. Expand
+a run to see its status checks, or expand an individual tool card to see
 cell previews, source, diagnostics, output or a proposed change. Use the arrow
 on a cell preview or diagnostic to find the cell in your notebook. Click the
 **`{}`** button on the right of a tool card to inspect the JSON result.
