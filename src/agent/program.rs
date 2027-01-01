@@ -72,11 +72,29 @@ impl Program {
                 cmd
             }
             Self::OpenCode => {
-                let path = find("opencode").ok_or_else(|| {
-                    anyhow::anyhow!("Install OpenCode and sign in with opencode auth login.")
-                })?;
+                let path = find("opencode")
+                    .or_else(|| {
+                        dirs::home_dir()
+                            .map(|home| home.join(".opencode/bin/opencode"))
+                            .filter(|p| is_executable(p))
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Install OpenCode and sign in with opencode auth login.")
+                    })?;
                 let mut cmd = Command::new(path);
                 cmd.arg("acp");
+                // Limit common built-ins where the agent supports inline rules.
+                // These are defense in depth. The child is still a trusted program.
+                if env::var_os("OPENCODE_CONFIG_CONTENT").is_none() {
+                    let config = serde_json::json!({
+                        "permission": {
+                            "bash":"deny", "read":"deny", "edit":"deny",
+                            "glob":"deny", "grep":"deny", "list":"deny",
+                            "external_directory":"deny","task":"deny"
+                        }
+                    });
+                    cmd.env("OPENCODE_CONFIG_CONTENT", config.to_string());
+                }
                 cmd
             }
             Self::Codex => {

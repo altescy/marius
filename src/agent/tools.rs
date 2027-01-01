@@ -100,7 +100,10 @@ struct Execution {
 pub type Reply = oneshot::Sender<Result<Value, String>>;
 
 impl Events {
-    async fn request(&self, operation: Operation) -> Result<CallToolResult, rmcp::ErrorData> {
+    pub(super) async fn request(
+        &self,
+        operation: Operation,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
         let cancelled = || rmcp::ErrorData::invalid_request("No active prompt", None);
         let turn = self.active().ok_or_else(cancelled)?;
         let (reply, response) = oneshot::channel();

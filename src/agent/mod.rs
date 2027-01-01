@@ -6,7 +6,7 @@ use anyhow::Result;
 use axum::{
     Router,
     extract::Request,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
 };
 pub use program::{Program, Settings};
@@ -124,19 +124,67 @@ fn router(events: Events, auth: String, stop: CancellationToken) -> Router {
     Router::new()
         .route_service("/mcp", service)
         .layer(middleware::from_fn(move |req: Request, next: Next| {
-            let authorized = !stop.is_cancelled()
-                && req
-                    .headers()
-                    .get(header::AUTHORIZATION)
-                    .is_some_and(|v| v.as_bytes() == auth.as_bytes());
+            let access = authorize(req.headers(), &auth, &stop);
             async move {
-                if !authorized {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
-                if req.headers().contains_key(header::ORIGIN) {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                Ok(next.run(req).await)
+                access?;
+                Ok::<_, StatusCode>(next.run(req).await)
             }
         }))
+}
+
+fn authorize(headers: &HeaderMap, auth: &str, stop: &CancellationToken) -> Result<(), StatusCode> {
+    if stop.is_cancelled()
+        || !headers
+            .get(header::AUTHORIZATION)
+            .is_some_and(|v| v.as_bytes() == auth.as_bytes())
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if headers.contains_key(header::ORIGIN) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_live_session_can_access_the_endpoint() {
+        let mut headers = HeaderMap::new();
+        let stop = CancellationToken::new();
+        let auth = format!("Bearer {}", uuid::Uuid::new_v4());
+        let access = |headers: &HeaderMap| authorize(headers, &auth, &stop);
+        assert_eq!(access(&headers), Err(StatusCode::UNAUTHORIZED));
+        headers.insert(header::AUTHORIZATION, "Bearer other".parse().unwrap());
+        assert_eq!(access(&headers), Err(StatusCode::UNAUTHORIZED));
+        headers.insert(header::AUTHORIZATION, auth.parse().unwrap());
+        assert_eq!(access(&headers), Ok(()));
+        headers.insert(header::ORIGIN, "null".parse().unwrap());
+        assert_eq!(access(&headers), Err(StatusCode::FORBIDDEN));
+        headers.remove(header::ORIGIN);
+        stop.cancel();
+        assert_eq!(access(&headers), Err(StatusCode::UNAUTHORIZED));
+    }
+
+    #[tokio::test]
+    async fn requests_expire_with_the_prompt() {
+        let (turn, active) = watch::channel(None);
+        let (sender, mut receive) = mpsc::channel(1);
+        let events = Events {
+            sender,
+            turn: active,
+        };
+        assert!(events.request(Operation::Notebook).await.is_err());
+        let token = CancellationToken::new();
+        turn.send_replace(Some(token.clone()));
+        let request = tokio::spawn(async move { events.request(Operation::Notebook).await });
+        let Some(Event::Tool(_, reply)) = receive.recv().await else {
+            panic!("Missing notebook request")
+        };
+        token.cancel();
+        assert!(request.await.unwrap().is_err());
+        assert!(reply.is_closed());
+    }
 }
