@@ -234,6 +234,138 @@ clears variables and execution status icons. Existing outputs and execution
 numbers remain visible. If another editor changed the notebook on disk,
 use **Save As…** to keep both versions.
 
+## Work with an agent
+
+Click the sparkle icon in the toolbar or press **Cmd+Shift+A** on macOS or
+**Ctrl+Shift+A** on Windows and Linux. Each notebook window has its own
+conversation. You can start with an untitled notebook. No project folder,
+configuration file or running kernel is required for reading and editing.
+
+1. Install your preferred agent and sign in outside Marius. For OpenCode,
+   make `opencode` available on PATH. Marius runs `opencode acp`. For Codex,
+   install `@agentclientprotocol/codex-acp`, make `codex-acp` and Node available
+   on PATH, and sign in with Codex. You can also choose **Custom agent…** and
+   enter an absolute executable path and one argument per line. The agent
+   must support ACP v1 over standard input/output and MCP over HTTP.
+2. Choose an agent at the top of the panel. Click **Model** below the
+   message to connect and choose a model before sending. This keeps your
+   draft and attachments in place. Agents without a model list use their
+   own default. You can also connect with the plug icon or click the up
+   arrow to connect and send in one step.
+3. Use **+** in the message box to attach the current cell, include its
+   output, explain the cell or fix an error. These actions are also in the
+   cell's **Agent** menu. Click an attachment label to remove it.
+   **Enter** sends and **Shift+Enter** adds a line.
+4. Try asking “Explain this calculation and suggest a clearer variable name.”
+   Review the diff in the conversation. Click **Accept** to apply the edit
+   or **×** to reject it. Click a collapsed card to revisit a proposal,
+   decision, tool result or error. Changes use Marius's editing history.
+   Save the notebook yourself when ready.
+
+Drag across a question or reply to select text, then press **Cmd+C** on
+macOS or **Ctrl+C** on Windows and Linux. Hover over a message and click
+the copy icon to copy the full source, including Markdown formatting.
+Drag the panel's left edge to adjust its width.
+
+A spinner in the conversation shows when Marius is connecting, waiting for a
+reply or receiving a response. Agents that report thinking show a **Thinking…**
+indicator. Tool cards update in place as calls progress. Consecutive notebook
+inspections, automatic output reads and successful automatic runs each form
+expandable groups. Reviews, edits and failures keep their own cards. Expand
+a run to see its status checks, or expand an individual tool card to see
+cell previews, source, diagnostics, output or a proposed change. Use the arrow
+on a cell preview or diagnostic to find the cell in your notebook. Click the
+**`{}`** button on the right of a tool card to inspect the JSON result.
+Click it again to return to the preview. Long results may be truncated.
+
+### Launch options
+
+The sliders in the panel header open settings for the selected agent.
+Marius keeps finding OpenCode and Codex automatically. Enter extra arguments
+one per line, including a flag and its value on separate lines if the agent
+expects two arguments. Spaces within a line are preserved. Marius appends
+these arguments after the built-in command, such as `opencode acp`, without
+shell expansion. To override the executable, choose **Custom agent…**.
+
+Enter environment overrides as `NAME=value`, one per line. **Save** applies
+the settings on the next connection. The agent menu offers **Disconnect**
+if you want to reconnect now. Arguments and variables are stored in plain
+text on this computer. Use the agent's sign-in flow for credentials.
+
+### Control notebook access
+
+Choose a mode from the permissions menu beside **+** in the message box.
+
+| Mode | Edit, insert or move cells | Delete a cell | Run a code cell |
+| --- | --- | --- | --- |
+| Ask (default) | Review each change | Confirm | Confirm or allow for session |
+| Read only | Blocked | Blocked | Blocked |
+| Auto edit | Apply immediately | Confirm | Confirm or allow for session |
+
+Marius sends the current mode, auto-run permission and output sharing
+setting with each message. The agent can check them again during a task.
+If you decline a request, Marius tells the agent to stop retrying it.
+
+Switching between **Ask** and **Auto edit** affects new requests. You can
+still accept or reject a pending edit. **Read only** blocks pending changes
+and revokes automatic execution.
+
+Choose a kernel before asking for a run. To grant permission before the first
+request, choose **Allow auto-run…** in the permissions menu and review the
+kernel and destination. Otherwise, review the code and destination on the card.
+**Run once** approves only that cell. To allow subsequent runs on the same
+kernel, select **Auto-run cells this session** and click **Run & allow**.
+This gives the agent permission to run other cells without another prompt,
+including code it adds or edits. Runs can change kernel state and access
+files and network resources available to the kernel. Marius still checks
+cell revisions and requires an idle execution queue.
+
+While auto-run is enabled, a small play icon appears beside **Ask** or
+**Auto edit** in the message box. Open the permissions menu and choose
+**Stop auto-run** to revoke permission. Permission also ends when you
+disconnect, start a new conversation, switch to read-only mode, change
+the notebook directory or switch or restart the kernel. Hiding the panel
+keeps the connection and its permissions active. Auto-run does not grant
+permission to edit cells, delete them or share their outputs.
+
+Cell sources and diagnostics are available throughout the connected
+conversation during prompts. For outputs choose **Connect & share outputs**
+to allow text previews for this connection or **Ask each time** to review
+them individually. Toggle **Share output previews** in the permissions menu
+at any time while connected. This also applies in read-only mode. Output
+you attach yourself is shared when you send. Large results and tables are
+truncated and rich media may be omitted.
+
+The square stop button cancels the agent turn. To interrupt a cell already submitted to
+the kernel, use the notebook's interrupt control. The sparkle icon toggles
+the panel and shows an amber dot when a review is pending. Use
+**Disconnect** in the agent menu to end the connection and keep the visible
+history. The broom icon clears the conversation, draft and attachments after
+confirmation. Switching agents clears the conversation but keeps your draft
+and attachments. Closing a notebook also clears its conversation, even if
+you save the notebook. Clearing the chat leaves notebook edits in place.
+
+### Privacy and permissions
+
+Only connect an agent you trust with the whole open notebook. During a
+prompt it can request cell sources, including unsaved changes, and diagnostics.
+Attachments help direct attention to specific cells. They do not limit what
+the agent can read. Data may be sent to the agent's model provider and
+retained by the agent.
+
+Marius starts the agent in a temporary folder and provides authenticated
+MCP tools for this window. These tools operate on the open notebook in
+memory. The agent runs as a separate local program with its own settings,
+credentials and potentially other tools. Marius's modes govern the notebook
+tools only. Marius handles matching ACP permission requests for its own
+notebook tools automatically and checks the actual operation at the MCP
+endpoint. Other agent requests may still prompt for **Allow once**.
+
+Marius remembers the selected program and launch options in
+`marius/agents.json` in your user configuration directory. Keep credentials
+out of arguments. Marius keeps its conversation in memory and does not add
+chat messages or configuration to the notebook.
+
 ## Python editing tools
 
 Marius enables bundled **ty + Ruff** by default for Python notebooks. These

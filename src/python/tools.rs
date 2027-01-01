@@ -191,30 +191,8 @@ impl Tools {
     }
 }
 
-// Desktop launchers may omit the shell's package-manager directories.
-pub(super) fn system_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|dir| dir.is_absolute())
-        .collect();
-    dirs.extend(fallback_dirs());
-    dirs
-}
-
-fn fallback_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        dirs.push(home.join(".local/bin"));
-        #[cfg(target_os = "macos")]
-        dirs.push(home.join(".volta/bin"));
-    }
-    #[cfg(target_os = "linux")]
-    dirs.push("/home/linuxbrew/.linuxbrew/bin".into());
-    #[cfg(target_os = "macos")]
-    dirs.push("/opt/homebrew/bin".into());
-    #[cfg(unix)]
-    dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]);
-    dirs
-}
+use crate::program::is_executable;
+pub(super) use crate::program::system_dirs;
 
 fn search_dirs(
     python: Option<&Path>,
@@ -232,20 +210,6 @@ fn search_dirs(
     }
     dirs.extend(system);
     dirs
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = path.metadata() else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return false;
-        }
-    }
-    metadata.is_file()
 }
 
 pub(super) fn locate(dirs: &[PathBuf], name: &str) -> anyhow::Result<PathBuf> {
@@ -513,7 +477,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linuxbrew_is_a_fallback_even_without_a_shell_path() {
-        let dirs = fallback_dirs();
+        let dirs = crate::program::fallback_dirs();
         assert!(dirs.ends_with(&[
             "/home/linuxbrew/.linuxbrew/bin".into(),
             "/usr/local/bin".into(),

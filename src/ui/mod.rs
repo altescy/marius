@@ -1,3 +1,4 @@
+mod agent;
 mod assistance;
 mod cell;
 mod completion;
@@ -95,6 +96,7 @@ fn notebook(session: Session) -> impl IntoElement {
                 .flex_row()
                 .flex_1()
                 .min_h(px(0.0))
+                .on_layout(move |b: &Bounds<Points>| session.agent.viewport.set(b.size.width.0))
                 .child(outline::sidebar(session))
                 .child(
                     view()
@@ -102,7 +104,8 @@ fn notebook(session: Session) -> impl IntoElement {
                         .min_w(px(0.0))
                         .child(cells)
                         .child(diagnostics::render(session)),
-                ),
+                )
+                .child(agent::render(session)),
         )
         .child(toolbar::status(session))
         .child(outline::popup(session))

@@ -980,3 +980,135 @@ fn palette_filters_and_restores_the_active_editor() {
     app.wait_for_gone("id:palette", Duration::from_secs(1))
         .unwrap();
 }
+
+#[test]
+fn agent_composer_owns_return_and_keeps_the_unsent_draft() {
+    let mut app = launch(crate::root());
+    app.press_key("mod+shift+a").unwrap();
+    app.wait_for("id:agent-input").unwrap();
+    let layout = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+    let cell = layout("id:cell-1");
+    assert!(cell.origin.x + cell.size.width <= layout("id:agent-panel").origin.x);
+    assert_eq!(app.screen().count("id:agent-close").unwrap(), 0);
+    assert_eq!(app.screen().count("id:agent-model").unwrap(), 1);
+    assert!(app.shows("Model"));
+    app.type_text("id:agent-input", "work").unwrap();
+    assert_eq!(app.screen().count("id:agent-model").unwrap(), 1);
+    assert!(app.shows("Model"));
+    app.press_key("shift+enter").unwrap();
+    assert!(app.shows("Cell 1 of 1"));
+    app.compose("id:agent-input", "仮名").unwrap();
+    app.press_key("enter").unwrap();
+    assert_eq!(app.screen().count("id:agent-send").unwrap(), 1);
+    app.press_key("escape").unwrap();
+    app.wait_for_gone("id:agent-panel", Duration::from_secs(1))
+        .unwrap();
+    app.press("id:agent").unwrap();
+    app.wait_for("id:agent-send").unwrap();
+    app.press("id:agent-attach").unwrap();
+    app.choose_menu_item("Attach cell").unwrap();
+    app.wait_for("id:agent-attachment").unwrap();
+    app.press("id:agent-attachment").unwrap();
+    app.wait_for_gone("id:agent-attachment", Duration::from_secs(1))
+        .unwrap();
+}
+
+#[component]
+fn ChatSelection() -> impl IntoElement {
+    desktop::window().id("main").content(|| {
+        let workspace = Workspace::new(super::super::files::Windows::new(), Document::blank());
+        let s = Session::new(workspace, workspace.take());
+        s.toggle_agent();
+        s.agent
+            .sample_exchange("12341234", "**Answer**\n\nselect-me");
+        super::super::notebook(s)
+    })
+}
+
+#[test]
+fn question_copy_appears_below_the_bubble_without_shifting_the_reply() {
+    let mut app = launch(Root::of::<ChatSelection>());
+    app.wait_for("id:agent-answer").unwrap();
+    let bounds = |app: &Headless, id| app.screen().layout(id).unwrap().unwrap().bounds;
+    let opacity = |app: &Headless| {
+        app.screen()
+            .view_style("id:agent-copy-question")
+            .unwrap()
+            .unwrap()
+            .effective_opacity
+    };
+    let question = bounds(&app, "id:agent-question");
+    let copy = bounds(&app, "id:agent-copy-question");
+    let reply = bounds(&app, "id:agent-answer");
+    assert!(question.origin.x > reply.origin.x);
+    assert_eq!(
+        question.origin.x + question.size.width,
+        copy.origin.x + copy.size.width
+    );
+    assert!(copy.origin.y >= question.origin.y + question.size.height);
+    assert!(reply.origin.y > copy.origin.y + copy.size.height);
+    assert_eq!(opacity(&app), 0.);
+    app.hover("id:agent-question").unwrap();
+    assert_eq!(opacity(&app), 1.);
+    app.hover("id:agent-copy-question").unwrap();
+    assert_eq!(opacity(&app), 1.);
+    assert_eq!(bounds(&app, "id:agent-answer"), reply);
+    app.hover("id:agent-answer").unwrap();
+    assert_eq!(opacity(&app), 0.);
+}
+
+#[test]
+fn chat_messages_support_selection_and_full_source_copy() {
+    let mut app = launch(Root::of::<ChatSelection>());
+    app.wait_for("id:agent-answer").unwrap();
+    for (line, expected, id, whole) in [
+        // The drag starts at the center of the fitted bubble, between identical halves.
+        ("12341234", "1234", "agent-copy-question", "12341234"),
+        (
+            "select-me",
+            "select-me",
+            "agent-copy-answer",
+            "**Answer**\n\nselect-me",
+        ),
+    ] {
+        app.type_text("id:agent-input", "draft").unwrap();
+        app.press_key("mod+a").unwrap();
+        let selector = format!("text:{line}");
+        let bounds = app.screen().layout(&selector).unwrap().unwrap().bounds;
+        app.drag(
+            &selector,
+            Point::new(bounds.size.width * -0.5, px(0.)),
+            Default::default(),
+        )
+        .unwrap();
+        app.press_key("mod+c").unwrap();
+        assert_eq!(app.screen().clipboard(), Some(expected));
+        app.press(&format!("id:{id}")).unwrap();
+        app.wait_until("copy message", Duration::from_secs(1), |screen| {
+            screen.clipboard() == Some(whole)
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn chat_divider_drags_horizontally() {
+    let mut app = launch(Root::of::<ChatSelection>());
+    let width = |app: &Headless| {
+        app.screen()
+            .layout("id:agent-panel")
+            .unwrap()
+            .unwrap()
+            .bounds
+            .size
+            .width
+    };
+    let initial = width(&app);
+    app.drag(
+        "id:agent-divider",
+        Point::new(px(-45.), px(0.)),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(width(&app) > initial);
+}

@@ -159,11 +159,17 @@ impl Session {
         }
     }
 
-    fn record(self, inverse: Edit, after: usize) {
+    fn record(self, inverse: Edit, after: usize, preserve: Option<CellId>) {
+        let retained = preserve.and_then(|id| self.index_of(id));
+        let after = retained.unwrap_or(after);
         let before = self.selected.get_untracked();
         self.history
             .with(|history| history.record(inverse, before, after));
-        self.reveal(after);
+        if retained.is_some() {
+            self.selected.set(after);
+        } else {
+            self.reveal(after);
+        }
         self.document_changed(None);
     }
 
@@ -215,17 +221,39 @@ impl Session {
         });
     }
 
-    fn add_cell(self, index: usize, cell: Cell, edit: bool) {
+    pub fn index_of(self, id: CellId) -> Option<usize> {
+        self.rows.with_untracked(|rows| rows.get_index_of(&id))
+    }
+
+    pub fn replace_source(self, row: Row, source: &str) {
+        if row.cell.with_untracked(|cell| cell.source() != source) {
+            row.selections.set(vec![]);
+            row.cell.update(|cell| cell.edit(source));
+            self.source_changed(row);
+        }
+    }
+
+    // Background operations keep the user's selection and editor in place.
+    pub fn insert_source(self, index: usize, kind: Kind, source: String, focus: bool) -> CellId {
+        let id = self.new_id();
+        self.add_cell(index, Cell::new(id, source, kind), focus.then_some(true));
+        id
+    }
+
+    fn add_cell(self, index: usize, cell: Cell, focus: Option<bool>) {
+        let preserve = focus.is_none().then(|| self.current().id);
         batch(|| {
             let row = self.owner.run(|| Row::new(cell));
             self.insert_row(index, row);
-            self.record(Edit::Remove(index), index);
-            self.editing.set(edit);
+            self.record(Edit::Remove(index), index, preserve);
+            if let Some(edit) = focus {
+                self.editing.set(edit);
+            }
         });
     }
 
     pub(super) fn insert_at(self, index: usize, kind: Kind) {
-        self.add_cell(index, Cell::new(self.new_id(), String::new(), kind), true);
+        self.insert_source(index, kind, String::new(), true);
     }
 
     pub fn copy_cell(self) {
@@ -250,7 +278,7 @@ impl Session {
             self.add_cell(
                 self.selected.get_untracked() + usize::from(!above),
                 cell,
-                false,
+                Some(false),
             );
         }
     }
@@ -260,19 +288,28 @@ impl Session {
             .current()
             .cell
             .with_untracked(|c| c.duplicate(self.new_id()));
-        self.add_cell(self.selected.get_untracked() + 1, cell, false);
+        self.add_cell(self.selected.get_untracked() + 1, cell, Some(false));
     }
 
     pub fn move_cell(self, delta: isize) {
         let from = self.selected.get_untracked();
         let to = from.saturating_add_signed(delta).min(self.len() - 1);
+        self.move_row(from, to, false);
+    }
+
+    pub fn move_row(self, from: usize, to: usize, keep_selection: bool) {
         if from != to {
-            batch(|| self.record(self.apply(Edit::Move { from, to }), to));
+            let preserve = keep_selection.then(|| self.current().id);
+            batch(|| self.record(self.apply(Edit::Move { from, to }), to, preserve));
         }
     }
 
     pub fn delete(self) {
-        let index = self.selected.get_untracked();
+        self.remove_row(self.selected.get_untracked());
+    }
+
+    pub fn remove_row(self, index: usize) {
+        let selected = self.current().id;
         batch(|| {
             let inverse = if self.len() == 1 {
                 let old = self.current();
@@ -284,7 +321,7 @@ impl Session {
             } else {
                 self.apply(Edit::Remove(index))
             };
-            self.record(inverse, index.min(self.len() - 1));
+            self.record(inverse, index.min(self.len() - 1), Some(selected));
         });
     }
 
@@ -326,7 +363,7 @@ impl Session {
                 count: None,
                 output_source: None,
             });
-            self.record(inverse, index);
+            self.record(inverse, index, None);
         });
     }
 }

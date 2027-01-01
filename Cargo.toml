@@ -6,7 +6,18 @@ edition = "2024"
 rust-version = "1.97"
 publish = false
 
+[features]
+agent-probe = []
+
+[[test]]
+name = "agent_probe"
+required-features = ["agent-probe"]
+
 [dependencies]
+agent-client-protocol = "5.10"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
+tokio-util = { version = "0.7", features = ["compat", "rt"] }
 anyhow = "1"
 base64 = "0.22"
 dirs = "6"
@@ -20,6 +31,7 @@ url = "2"
 jupyter-protocol = "2.0.3"
 jupyter-zmq-client = "3.0.1"
 sha2 = "0.11"
+similar = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 tempfile = "3"

@@ -5,6 +5,14 @@ use nsh_core::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Icon {
+    Agent,
+    Broom,
+    Code,
+    Braces,
+    Settings,
+    Send,
+    Connect,
+    Locate,
     Notebook,
     Contents,
     Pin,
@@ -50,6 +58,22 @@ impl Icon {
 
     fn source(self) -> ImageSrc {
         let path = match self {
+            Self::Broom => {
+                "M21 3l-8 8M10 9l5 5M11 10c-5 1-3 6-9 7 3 3 8 5 14 4-2-2-2-5-1-7M8 20l2-3"
+            }
+            Self::Braces => {
+                "M9 3H8a2 2 0 0 0-2 2v4q0 3-3 3 3 0 3 3v4a2 2 0 0 0 2 2h1M15 3h1a2 2 0 0 1 2 2v4q0 3 3 3-3 0-3 3v4a2 2 0 0 1-2 2h-1"
+            }
+            Self::Code => "M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
+            Self::Agent => {
+                "M10 3c1 6 2 7 8 8-6 1-7 2-8 9-1-7-2-8-8-9 6-1 7-2 8-8ZM19 2v5m-2.5-2.5h5M19 16v5m-2.5-2.5h5"
+            }
+            Self::Settings => {
+                "M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 0-5 0 2.5 2.5 0 1 0 5 0ZM17 17a2.5 2.5 0 1 0-5 0 2.5 2.5 0 1 0 5 0Z"
+            }
+            Self::Send => "M12 20V4m-7 7 7-7 7 7",
+            Self::Connect => "M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4",
+            Self::Locate => "M5 19 19 5H8m11 0v11",
             Self::Contents => "M3 5h.6M3 12h.6M3 19h.6M9 5h12M9 12h12M9 19h9",
             Self::Pin => "M15 3l6 6-2.5 1-4.5 5-.2 3.8L5.2 10.2 9 10l5-4.5ZM9.5 14.5l-6 6",
             Self::Pinned => "M7 3h10l-1.5 3v6l3 3h-13l3-3V6ZM12 15v6",

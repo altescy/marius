@@ -274,6 +274,16 @@ impl Output {
         format!("Unsupported output ({types})")
     }
 
+    /// Limit plain output before copying it out of the notebook.
+    pub fn plain_preview(&self, limit: usize) -> Option<String> {
+        let raw = &self.0;
+        match raw["output_type"].as_str() {
+            Some("stream") => plain_value(&raw["text"], limit),
+            Some("error") => Some(self.error_text(limit)),
+            _ => plain_value(&raw["data"]["text/plain"], limit),
+        }
+    }
+
     /// The complete plain-text representation, without terminal colors or preview limits.
     pub fn full_text(&self) -> Option<String> {
         let raw = &self.0;

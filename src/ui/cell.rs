@@ -85,7 +85,9 @@ pub(super) fn render(session: Session, at: Position) -> impl IntoElement {
                         .rounded(px(CELL_RADIUS))
                         .border_1()
                         .border_color(move || {
-                            if selected.get() && session.editing.get() {
+                            if session.agent.pending.get() == Some(row.id) {
+                                theme::WARNING
+                            } else if selected.get() && session.editing.get() {
                                 theme::ACCENT
                             } else {
                                 AdaptiveColor::TRANSPARENT
@@ -334,7 +336,7 @@ fn indicator(id: CellId, state: Activity) -> impl IntoElement {
         .child(icon.draw(15.0, color))
 }
 
-fn document_options() -> MarkdownOptions {
+pub(super) fn document_options() -> MarkdownOptions {
     MarkdownOptions {
         html: false,
         images: false,

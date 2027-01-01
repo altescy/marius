@@ -388,6 +388,21 @@ const ACTIONS: &[Action] = &[
         |_| set_color_scheme(Appearance::System),
     ),
     (
+        Both(&["mod+shift+a"]),
+        |_| CommandItem::new("agent", "Toggle agent panel").group("Agent"),
+        Session::toggle_agent,
+    ),
+    (
+        PaletteOnly,
+        |_| CommandItem::new("ask-cell", "Ask agent about cell").group("Agent"),
+        |s| s.ask_agent("", false),
+    ),
+    (
+        PaletteOnly,
+        |_| CommandItem::new("fix-error", "Fix error with agent").group("Agent"),
+        |s| s.ask_agent("Fix the error in this cell.", true),
+    ),
+    (
         Command(&["shift+/"]),
         |_| {
             CommandItem::new("shortcuts", "Keyboard shortcuts")
@@ -473,6 +488,10 @@ impl Session {
                 self.server_open.set(false);
             } else if self.palette.get_untracked().is_some() {
                 self.palette.set(None);
+            } else if self.agent.custom.get_untracked() {
+                self.agent.custom.set(false);
+            } else if self.agent.focused.get_untracked() {
+                self.toggle_agent();
             } else if self.outline.floating()
                 || (!self.editing.get_untracked() && self.outline.open.get_untracked())
             {
@@ -482,11 +501,15 @@ impl Session {
             }
         });
         effect(move || {
-            if self.server_open.get() {
+            if self.server_open.get() || self.agent.custom.get() {
                 return;
             }
             for key in [PALETTE, "mod+shift+p"] {
                 on_key_with(key, always, move |_| self.show_palette());
+            }
+            if self.agent.focused.get() {
+                on_key_with("mod+shift+a", always, move |_| self.toggle_agent());
+                return;
             }
             if self.palette.get().is_some() {
                 return;

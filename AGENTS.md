@@ -87,5 +87,6 @@ On Windows, use `Scripts/python.exe` in the virtual environment and set
 `MARIUS_TEST_PYTHON` to its absolute path before running Cargo.
 
 - Use local fixtures for network tests. Keep tokens and real notebook contents out of tests and build artifacts.
+- For ACP or MCP changes, run the [agent connection probe](tests/agent_probe/README.md). The external agents are opt-in and use a scripted local model.
 - Test kernelspec argument expansion separately from execution with an installed language runtime. Report which kernels and platforms actually ran.
 - Exercise interactive controls with a pointer on the desktop and verify a kernel-side callback after the cell goes idle.
