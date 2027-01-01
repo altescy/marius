@@ -386,14 +386,9 @@ impl Session {
                     return;
                 }
                 match formatted {
-                    Ok(value) if value != *source => {
-                        row.selections.set(vec![]);
-                        row.cell.update(|c| c.edit(&value));
-                        self.source_changed(row);
-                    }
+                    Ok(value) => self.replace_source(row, &value),
                     Err(e) if self.consent_changed(&e) => {}
                     Err(e) => message(format!("{e:#}")),
-                    _ => {}
                 }
             })
         });

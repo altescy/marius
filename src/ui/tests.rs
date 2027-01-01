@@ -1,3 +1,4 @@
+mod agent;
 mod assistance;
 mod execution;
 mod files;
