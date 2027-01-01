@@ -14,7 +14,7 @@ use agent_client_protocol::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::{process::Command, sync::mpsc, time::timeout};
+use tokio::{sync::mpsc, time::timeout};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use uuid::Uuid;
 
@@ -85,7 +85,7 @@ async fn probe(program: &str, case: Case) -> Result<()> {
     let endpoint = server::serve(server::notebook(secret.clone(), send)).await?;
     let mcp = McpServerHttp::new("marius", format!("{endpoint}/mcp"))
         .headers(vec![HttpHeader::new("Authorization", secret)]);
-    let mut child = agent(program, home.path(), &model)?
+    let mut child = model::agent(program, home.path(), &model)?
         .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -230,47 +230,4 @@ async fn turn(
     }
     assert!(calls.try_recv().is_err(), "unexpected MCP call");
     Ok(())
-}
-
-fn agent(program: &str, home: &Path, model: &str) -> Result<Command> {
-    let mut cmd = Command::new(program);
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").context("missing PATH")?)
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"));
-    if program == "opencode" {
-        cmd.arg("acp")
-            .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-            .env("OPENCODE_CONFIG_CONTENT", serde_json::json!({
-                "model": "openai/gpt-5.4",
-                "enabled_providers": ["openai"],
-                "provider": {
-                    "openai": {"options": {"baseURL": format!("{model}/v1"), "apiKey": "fixture"}}
-                },
-                "permission": {"*": "deny", "marius_read_cell": "ask", "marius_edit_cell": "ask"}
-            }).to_string());
-    } else {
-        std::fs::write(
-            home.join("config.toml"),
-            format!(
-                r#"
-model = "gpt-5.4"
-model_provider = "fixture"
-[model_providers.fixture]
-name = "Local probe"
-base_url = "{model}/v1"
-wire_api = "responses"
-"#
-            ),
-        )?;
-        cmd.env("CODEX_HOME", home)
-            .env("MODEL_PROVIDER", "fixture")
-            .env("INITIAL_AGENT_MODE", "read-only");
-    }
-    Ok(cmd)
 }

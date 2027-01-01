@@ -1,4 +1,7 @@
 mod agent;
+#[cfg(feature = "agent-probe")]
+#[path = "../../tests/agent_probe/model.rs"]
+mod agent_model;
 mod assistance;
 mod execution;
 mod files;

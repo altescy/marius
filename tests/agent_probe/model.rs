@@ -1,7 +1,11 @@
 //! Minimal scripted Responses endpoint. Ask for the advertised tool, then echo its
 //! output. The random cell value is known only to the test driving the MCP server.
+use anyhow::{Context, Result};
 use axum::{Json, Router, http::header, routing::post};
+use marius::agent::Program;
 use serde_json::{Value, json};
+use std::path::Path;
+use tokio::process::Command;
 
 pub fn router(tool: &'static str) -> Router {
     Router::new().route(
@@ -21,14 +25,27 @@ fn message(text: &str) -> Value {
 }
 
 fn next_item(request: &Value, tool: &str) -> Value {
-    let mut input = request["input"].as_array().into_iter().flatten();
-    if let Some(result) = input.rfind(|v| v["type"] == "function_call_output") {
-        return message(&result["output"].to_string());
-    }
-
+    let results = request["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["type"] == "function_call_output")
+        .collect::<Vec<_>>();
+    let step = results.len();
+    let (tool, args) = match (tool, step) {
+        ("notebook", 0) => ("read_cell", json!({"cell_id":1})),
+        ("notebook", 1) => (
+            "edit_cell",
+            json!({"cell_id":1,"revision":0,"source":"print(6 * 7)"}),
+        ),
+        ("notebook", 2) => ("run_cell", json!({"cell_id":1,"revision":1})),
+        ("notebook", 3) => ("read_output", json!({"cell_id":1})),
+        (_, 0) => (tool, json!({})),
+        _ => return message(&results.last().unwrap()["output"].to_string()),
+    };
     let mut call = json!({
-        "type": "function_call", "id": "fc_1", "call_id": "call_1",
-        "arguments": "{}", "status": "completed"
+        "type": "function_call", "id": format!("fc_{step}"), "call_id": format!("call_{step}"),
+        "arguments": args.to_string(), "status": "completed"
     });
     let flat = format!("marius_{tool}");
     for entry in request["tools"].as_array().into_iter().flatten() {
@@ -80,4 +97,54 @@ fn stream(item: Value) -> String {
         ));
     }
     body
+}
+
+pub fn agent(program: &str, home: &Path, model: &str) -> Result<Command> {
+    let mut cmd = match program {
+        "opencode" => Program::OpenCode,
+        "codex-acp" => Program::Codex,
+        _ => anyhow::bail!("Unknown test agent"),
+    }
+    .command()?;
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").context("missing PATH")?)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CACHE_HOME", home.join("cache"));
+    if program == "opencode" {
+        cmd.env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            .env("OPENCODE_CONFIG_CONTENT", serde_json::json!({
+                "model": "openai/gpt-5.4",
+                "enabled_providers": ["openai"],
+                "provider": {
+                    "openai": {"options": {"baseURL": format!("{model}/v1"), "apiKey": "fixture"}}
+                },
+                "permission": {
+                    "*": "deny", "marius_read_cell": "ask", "marius_edit_cell": "ask",
+                    "marius_run_cell":"ask", "marius_read_output":"ask"
+                }
+            }).to_string());
+    } else {
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                r#"
+model = "gpt-5.4"
+model_provider = "fixture"
+[model_providers.fixture]
+name = "Local probe"
+base_url = "{model}/v1"
+wire_api = "responses"
+"#
+            ),
+        )?;
+        cmd.env("CODEX_HOME", home)
+            .env("MODEL_PROVIDER", "fixture")
+            .env("INITIAL_AGENT_MODE", "read-only");
+    }
+    Ok(cmd)
 }

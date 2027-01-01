@@ -36,3 +36,261 @@ fn background_edits_preserve_selection_and_history() {
     app.press_key("z").unwrap();
     assert!(app.shows("Cell 1 of 1"));
 }
+
+#[cfg(feature = "agent-probe")]
+mod live {
+    use super::*;
+    use crate::ui::{files::Windows, kernels::Choice};
+
+    #[component]
+    fn AgentNotebook() -> impl IntoElement {
+        desktop::window().id("main").content(|| {
+            let mut doc = Document::blank();
+            doc.cells[0] = Cell::new(CellId(1), "print(6 + 7)".into(), Kind::Code);
+            let workspace = Workspace::new(Windows::new(), doc);
+            let s = Session::new(workspace, workspace.take());
+            s.apply_kernel(Choice::Python(
+                std::env::var_os("MARIUS_TEST_PYTHON").unwrap().into(),
+            ));
+            s.toggle_agent();
+            spawn(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let model = format!("http://{}", socket.local_addr().unwrap());
+                background(async move {
+                    axum::serve(socket, agent_model::router("notebook"))
+                        .await
+                        .unwrap()
+                });
+                let program = std::env::var("MARIUS_TEST_AGENT").unwrap();
+                let cmd = agent_model::agent(&program, dir.path(), &model).unwrap();
+                s.agent_session(cmd, dir, None).await;
+            });
+            crate::ui::notebook(s)
+        })
+    }
+
+    #[test]
+    #[ignore = "requires MARIUS_TEST_AGENT, MARIUS_TEST_PYTHON and loopback sockets"]
+    fn agent_notebook_round_trip() {
+        let mut app = launch(Root::of::<AgentNotebook>());
+        app.wait_for_within("text:Connected", Duration::from_secs(30))
+            .unwrap();
+        app.type_text(
+            "id:agent-input",
+            "Use multiplication, run the cell and check the output.",
+        )
+        .unwrap();
+        app.press_key("enter").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(50);
+        let mut accepted = Vec::new();
+        while std::time::Instant::now() < deadline {
+            app.wait(Duration::from_millis(80)).unwrap();
+            if app.screen().count("id:agent-review").unwrap() > 0 {
+                if app.shows("External agent permission") {
+                    assert!(
+                        app.screen()
+                            .texts()
+                            .iter()
+                            .any(|text| text.contains("marius"))
+                    );
+                }
+                for title in ["Edit cell 1", "Run cell 1", "Share output from cell 1"] {
+                    if app.shows(title) {
+                        accepted.push(title);
+                    }
+                }
+                app.press("id:agent-accept").unwrap();
+            } else if app.shows("Connected") {
+                break;
+            }
+        }
+        assert_eq!(
+            accepted,
+            ["Edit cell 1", "Run cell 1", "Share output from cell 1"]
+        );
+        assert!(app.shows("Connected"));
+        assert!(app.shows("42"));
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|s| s.contains("blocks") && s.contains("42"))
+        );
+        app.press("id:agent-new").unwrap();
+        app.wait_for("text:Disconnected").unwrap();
+    }
+}
+
+#[component]
+fn ToolRequests() -> impl IntoElement {
+    use marius::agent::tools::{Edit, Operation, OutputPage, Revision};
+    use tokio_util::sync::CancellationToken;
+    desktop::window().id("main").content(|| {
+        let mut doc = Document::blank();
+        let mut cell = Cell::new(CellId(1), "original".into(), Kind::Code);
+        cell.outputs.push(Output::new(
+            json!({"output_type":"stream","name":"stdout","text":"result"}),
+        ));
+        doc.cells[0] = cell;
+        let workspace = Workspace::new(super::super::files::Windows::new(), doc);
+        let s = Session::new(workspace, workspace.take());
+        s.apply_kernel(super::super::kernels::Choice::Python("fixture-one".into()));
+        s.toggle_agent();
+        let result = signal(String::new());
+        let active = stored(CancellationToken::new());
+        let request = move |id: &'static str, op: Operation| {
+            view().test_id(id).size(px(20.)).on_press(move || {
+                let token = CancellationToken::new();
+                active.replace(token.clone());
+                let (send, receive) = tokio::sync::oneshot::channel();
+                result.set(String::new());
+                spawn(super::super::agent::handle(s, op.clone(), send, token));
+                spawn(async move {
+                    result.set(match receive.await {
+                        Ok(Ok(value)) => value["status"].as_str().unwrap_or("shared").to_owned(),
+                        Ok(Err(error)) => error,
+                        Err(_) => "cancelled".into(),
+                    });
+                });
+            })
+        };
+        let controls = view()
+            .flex_row()
+            .child(request(
+                "execute",
+                Operation::Run(Revision {
+                    cell_id: 1,
+                    revision: 0,
+                }),
+            ))
+            .child(
+                view()
+                    .test_id("switch-kernel")
+                    .size(px(20.))
+                    .on_press(move || {
+                        s.apply_kernel(super::super::kernels::Choice::Python("fixture-two".into()));
+                    }),
+            )
+            .child(request(
+                "propose",
+                Operation::Edit(Edit {
+                    cell_id: 1,
+                    revision: 0,
+                    source: "replacement".into(),
+                }),
+            ))
+            .child(request(
+                "remove",
+                Operation::Delete(Revision {
+                    cell_id: 1,
+                    revision: 1,
+                }),
+            ))
+            .child(request(
+                "share",
+                Operation::Output(OutputPage {
+                    cell_id: 1,
+                    offset: None,
+                    limit: None,
+                }),
+            ))
+            .child(
+                view()
+                    .test_id("modify")
+                    .size(px(20.))
+                    .on_press(move || s.replace_source(s.current(), "local edit")),
+            )
+            .child(
+                view()
+                    .test_id("cancel-tool")
+                    .size(px(20.))
+                    .on_press(move || active.get().cancel()),
+            )
+            .child(text(move || result.get()));
+        view()
+            .flex_1()
+            .child(controls)
+            .child(super::super::notebook(s))
+    })
+}
+
+#[test]
+fn edit_review_rechecks_source_and_permissions() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:propose").unwrap();
+    app.wait_for("text:Edit cell 1").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.contains("-original") && t.contains("+replacement"))
+    );
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Read only").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:Notebook permissions changed").unwrap();
+    app.press("id:propose").unwrap();
+    app.wait_for("text:Notebook is read only").unwrap();
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Ask").unwrap();
+    app.press("id:propose").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+    app.press("id:modify").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:Cell changed. Read it again before continuing.")
+        .unwrap();
+    assert!(app.shows("local edit"));
+}
+
+#[test]
+fn run_needs_approval_for_the_same_kernel_even_in_auto_edit() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Read only").unwrap();
+    app.press("id:execute").unwrap();
+    app.wait_for("text:Notebook is read only").unwrap();
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Auto edit").unwrap();
+    app.press("id:execute").unwrap();
+    app.wait_for("text:Run cell 1").unwrap();
+    assert!(
+        app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.contains("fixture-one") && t.contains("original"))
+    );
+    app.press("id:switch-kernel").unwrap();
+    app.press("id:agent-accept").unwrap();
+    app.wait_for("text:Kernel changed").unwrap();
+    app.press("id:execute").unwrap();
+    app.wait_for("text:Run cell 1").unwrap();
+    app.press("id:agent-reject").unwrap();
+    app.wait_for("text:User declined the request. Do not retry.")
+        .unwrap();
+    assert!(app.shows("Disconnected"));
+}
+
+#[test]
+fn auto_edit_still_reviews_deletion_and_output() {
+    let mut app = launch(Root::of::<ToolRequests>());
+    app.press("id:agent-mode").unwrap();
+    app.choose_menu_item("Auto edit").unwrap();
+    app.press("id:propose").unwrap();
+    app.wait_for("text:applied").unwrap();
+    app.press("id:remove").unwrap();
+    app.wait_for("text:Delete cell 1").unwrap();
+    app.press("id:agent-reject").unwrap();
+    app.wait_for("text:User declined the request. Do not retry.")
+        .unwrap();
+    assert!(app.shows("replacement"));
+    app.press("id:share").unwrap();
+    app.wait_for("text:Share output from cell 1").unwrap();
+    app.press("id:agent-reject").unwrap();
+    app.wait_for("text:Output sharing declined").unwrap();
+    app.press("id:share").unwrap();
+    app.wait_for("id:agent-review").unwrap();
+    app.press("id:cancel-tool").unwrap();
+    app.wait_for("text:cancelled").unwrap();
+    assert_eq!(app.screen().count("id:agent-review").unwrap(), 0);
+}

@@ -64,6 +64,25 @@ Enforce notebook access where Marius handles the MCP call. A completed
 turn alone does not establish that an edit was applied. In particular,
 do not infer an edit target from an ACP permission title.
 
-This fixture tests transport and tool dispatch. It cannot establish how a
+The standalone fixture tests transport and tool dispatch. It cannot establish how a
 real model chooses tools, whether an agent's built-in tools are isolated,
 or how a live notebook should handle edits and execution.
+
+## Exercise the desktop session
+
+With the editor helpers and integration environment from [AGENTS.md](../../AGENTS.md)
+staged, run the following on macOS or Linux with both agents on PATH.
+
+```sh
+for agent in opencode codex-acp; do
+  MARIUS_TEST_PYTHON="$PWD/target/integration/bin/python" MARIUS_TEST_AGENT="$agent" \
+    cargo test --locked --features agent-probe --bin marius agent_notebook_round_trip -- --ignored
+done
+```
+
+This test drives the headless notebook panel with the real agent process,
+the production ACP and MCP implementation and a local Python kernel. It
+uses the scripted model above to request a read, edit, run and output
+preview. It accepts the corresponding reviews and checks that the kernel
+result reaches the conversation. Model reasoning and provider sign-in are
+outside this test.
