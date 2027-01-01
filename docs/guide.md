@@ -271,9 +271,9 @@ A spinner in the conversation shows when Marius is connecting, waiting for a
 reply or receiving a response. Agents that report thinking show a **Thinking…**
 indicator. Tool cards update in place as calls progress. Expand a card to see
 cell previews, source, diagnostics, output or a proposed change. Use the arrow
-on a cell preview or diagnostic to find the cell in your notebook. Choose
-**JSON** in the expanded card header to inspect the underlying result and
-**Preview** to return. Long results may be truncated.
+on a cell preview or diagnostic to find the cell in your notebook. Click the
+**`{}`** button on the right of a tool card to inspect the JSON result.
+Click it again to return to the preview. Long results may be truncated.
 
 ### Launch options
 

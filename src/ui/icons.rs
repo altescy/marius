@@ -8,6 +8,7 @@ pub(super) enum Icon {
     Agent,
     Broom,
     Code,
+    Braces,
     Settings,
     Send,
     Connect,
@@ -59,6 +60,9 @@ impl Icon {
         let path = match self {
             Self::Broom => {
                 "M21 3l-8 8M10 9l5 5M11 10c-5 1-3 6-9 7 3 3 8 5 14 4-2-2-2-5-1-7M8 20l2-3"
+            }
+            Self::Braces => {
+                "M9 3H8a2 2 0 0 0-2 2v4q0 3-3 3 3 0 3 3v4a2 2 0 0 0 2 2h1M15 3h1a2 2 0 0 1 2 2v4q0 3 3 3-3 0-3 3v4a2 2 0 0 1-2 2h-1"
             }
             Self::Code => "M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16",
             Self::Agent => {

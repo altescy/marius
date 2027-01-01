@@ -316,8 +316,12 @@ fn external(card: &mut Review, input: Option<&Value>, output: Option<&Value>) {
                         "failed" => Icon::Warning,
                         _ => Icon::Code,
                     };
-                    card.rows
-                        .push(Detail::Fact(icon, format!("{name} · {status}")));
+                    let label = if status.is_empty() || status == "completed" {
+                        name
+                    } else {
+                        format!("{name} · {status}")
+                    };
+                    card.rows.push(Detail::Fact(icon, label));
                 }
             }
         }

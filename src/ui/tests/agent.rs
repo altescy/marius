@@ -359,6 +359,18 @@ fn tool_results_open_as_previews_with_optional_json() {
         let mut app = launch(Root::of::<ToolRequests>());
         app.press(&format!("id:{id}")).unwrap();
         app.wait_for("text:shared").unwrap();
+        app.drag(
+            "id:agent-divider",
+            Point::new(px(45.), px(0.)),
+            Default::default(),
+        )
+        .unwrap();
+        let header = |app: &Headless| {
+            let bounds = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
+            (bounds("id:agent-details"), bounds("id:agent-raw"))
+        };
+        let closed = header(&app);
+        assert!(!app.shows("JSON"));
         app.press("id:agent-details").unwrap();
         app.wait_for(&format!("text:{preview}")).unwrap();
         assert!(
@@ -367,14 +379,14 @@ fn tool_results_open_as_previews_with_optional_json() {
                 .iter()
                 .any(|v| v.contains(&format!("\"{key}\"")))
         );
-        let bounds = |selector| app.screen().layout(selector).unwrap().unwrap().bounds;
-        assert!(bounds("id:agent-raw").origin.y < bounds("id:agent-details").origin.y + px(30.));
+        assert_eq!(header(&app), closed);
+        assert!(!app.shows("JSON"));
         if id == "list" {
             app.wait_for("id:agent-go-to-cell").unwrap();
             app.press("id:agent-go-to-cell").unwrap();
         }
         app.press("id:agent-raw").unwrap();
-        app.wait_for("text:Preview").unwrap();
+        assert_eq!(header(&app), closed);
         assert!(
             app.screen()
                 .texts()
@@ -382,6 +394,19 @@ fn tool_results_open_as_previews_with_optional_json() {
                 .any(|v| v.contains(&format!("\"{key}\"")))
         );
         app.press("id:agent-raw").unwrap();
+        app.wait_for(&format!("text:{preview}")).unwrap();
+        app.press("id:agent-details").unwrap();
+        assert_eq!(app.screen().count("id:agent-detail-body").unwrap(), 0);
+        app.press("id:agent-raw").unwrap();
+        app.wait_for("id:agent-detail-body").unwrap();
+        assert!(
+            app.screen()
+                .texts()
+                .iter()
+                .any(|v| v.contains(&format!("\"{key}\"")))
+        );
+        app.press("id:agent-details").unwrap();
+        app.press("id:agent-details").unwrap();
         app.wait_for(&format!("text:{preview}")).unwrap();
     }
 }

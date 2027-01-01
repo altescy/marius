@@ -443,9 +443,10 @@ fn messages(s: Session) -> impl IntoElement {
 }
 
 fn snippet(source: String) -> View {
-    view().bg(theme::SURFACE).rounded(px(5.)).p(px(7.)).child(
+    view().bg(theme::SURFACE).rounded(px(6.)).p(px(10.)).child(
         text(source)
             .text_size(px(12.))
+            .line_height(px(18.))
             .font_family("monospace")
             .text_color(theme::TEXT)
             .cursor(Cursor::Text)
@@ -461,7 +462,7 @@ fn detail(s: Session, row: &details::Detail) -> View {
             .text_color(theme::TEXT_SECONDARY)
             .font_weight(FontWeight::MEDIUM)
     };
-    let mut item = view().gap(px(4.));
+    let mut item = view().gap(px(7.));
     match row {
         Detail::Fact(icon, value) => item
             .flex_row()
@@ -478,6 +479,7 @@ fn detail(s: Session, row: &details::Detail) -> View {
             .child(
                 text(value.clone())
                     .flex_1()
+                    .line_height(px(18.))
                     .text_size(px(12.))
                     .text_color(theme::TEXT)
                     .cursor(Cursor::Text)
@@ -502,9 +504,10 @@ fn detail(s: Session, row: &details::Detail) -> View {
             let id = *id;
             item = item
                 .bg(theme::SURFACE)
-                .rounded(px(5.))
-                .px(px(7.))
-                .pb(px(6.));
+                .rounded(px(6.))
+                .px(px(10.))
+                .pt(px(5.))
+                .pb(px(10.));
             let mut header = view()
                 .flex_row()
                 .items_center()
@@ -528,6 +531,7 @@ fn detail(s: Session, row: &details::Detail) -> View {
             item.child(header).child(
                 text(source.clone())
                     .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(theme::TEXT)
                     .when(matches!(row, Detail::Cell { code: true, .. }), |v| {
                         v.font_family("monospace")
@@ -590,50 +594,55 @@ fn review(s: Session, card: Arc<Review>) -> View {
     })
     .flex_1()
     .min_w(px(0.))
-    .gap(px(6.))
-    .px(px(7.))
-    .h(px(30.))
-    .child(if card.running() {
-        spinner()
-    } else {
-        view().child(icon.draw(14., tint))
-    })
-    .child(
-        text(card.title.clone())
-            .flex_1()
-            .truncate()
-            .text_color(theme::TEXT)
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM),
-    )
-    .child(text(label).text_color(tint).text_size(px(11.)))
+    .gap(px(8.))
+    .pl(px(10.))
+    .pr(px(8.))
+    .h(px(38.))
     .child(dynamic(move || {
         if expanded.get() {
             Icon::Chevron
         } else {
             Icon::Right
         }
-        .draw(13., theme::TEXT_SECONDARY)
-    }));
+        .draw(14., theme::TEXT_SECONDARY)
+    }))
+    .child(
+        text(card.title.clone())
+            .flex_1()
+            .truncate()
+            .text_color(theme::TEXT)
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM),
+    )
+    .child(if card.running() {
+        Some(spinner())
+    } else if icon != Icon::Complete {
+        Some(view().child(icon.draw(14., tint)))
+    } else {
+        None
+    })
+    .child(text(label).text_color(tint).text_size(px(11.)));
     let mut header = view().flex_row().items_center().child(summary);
     if card.raw.is_some() {
-        header = header.child(when(
-            move || expanded.get(),
-            move || {
-                control("agent-raw", "Toggle JSON preview", move || {
-                    raw.update(|v| *v = !*v)
-                })
-                .w(auto())
-                .h(px(24.))
-                .mr(px(4.))
-                .px(px(5.))
-                .child(
-                    text(move || if raw.get() { "Preview" } else { "JSON" })
-                        .text_size(px(11.))
-                        .text_color(theme::ACCENT),
-                )
-            },
-        ));
+        header = header.child(dynamic(move || {
+            let active = raw.get();
+            let action = if active { "Show preview" } else { "Show JSON" };
+            control("agent-raw", action, move || {
+                raw.set(!active);
+                expanded.set(true);
+            })
+            .size(px(28.))
+            .mr(px(5.))
+            .when(active, |v| v.bg(theme::SELECTION))
+            .child(Icon::Braces.draw(
+                15.,
+                if active {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_SECONDARY
+                },
+            ))
+        }));
     }
     let details = card.clone();
     let body = when(
@@ -641,7 +650,7 @@ fn review(s: Session, card: Arc<Review>) -> View {
         move || {
             let details = details.clone();
             dynamic(move || {
-                let mut content = view().px(px(8.)).pb(px(8.)).gap(px(6.));
+                let mut content = view().px(px(12.)).pt(px(4.)).pb(px(12.)).gap(px(12.));
                 if let Some(error) = &details.error {
                     content = content.child(
                         text(error.clone())
@@ -664,7 +673,7 @@ fn review(s: Session, card: Arc<Review>) -> View {
                 }
                 scroll()
                     .test_id("agent-detail-body")
-                    .max_h(px(190.))
+                    .max_h(px(230.))
                     .child(content)
             })
         },
