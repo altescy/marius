@@ -2,7 +2,7 @@
 
 This integration test starts real ACP agents against a scripted model and
 a synthetic notebook. It needs no provider account, notebook file or kernel.
-The `agent-probe` feature keeps the protocol SDKs out of normal builds.
+The `agent-probe` feature enables the opt-in test target.
 
 ## Run
 
